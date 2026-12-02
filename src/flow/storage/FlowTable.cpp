@@ -45,6 +45,7 @@ namespace netscope::flow
 			return { it->second.GetSnapshot(), change };
 		}
 		auto result = m_flows.emplace(key, Flow(event, key));
+		result.first->second.SetFlowId(m_next_flow_id.fetch_add(1));
 		result.first->second.Update(event);
 		return { result.first->second.GetSnapshot(), FlowChange::CREATED };
 	}

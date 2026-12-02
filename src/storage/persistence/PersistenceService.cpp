@@ -113,6 +113,11 @@ namespace netscope::storage
 			LOG_INFO("Retention policy executed successfully");
 		}
 	}
+
+	void PersistenceService::OnOrderedEvent(const processing::SequencedEvent& event)
+	{
+		m_queue.Push(event);
+	}
 	
 	void PersistenceService::AccumulateBandwidth(int64_t processId, const flow::FlowSnapshot& snapshot, const flow::FlowStatistics& delta)
 	{
@@ -200,13 +205,20 @@ namespace netscope::storage
 
 	void PersistenceService::Optimize()
 	{
+		// Record highest original sequence represented in this batch BEFORE coalescing
+		m_batchHighestSeq = 0;
+		for (const auto& seqEvent : m_batchBuffer)
+		{
+			m_batchHighestSeq = std::max(m_batchHighestSeq, seqEvent.seq);
+		}
+
 		// optimization
 		std::unordered_map<flow::FlowKey, FlowBatchEntry> flowMap;
 
-		std::vector<PersistenceEvent> optimized;
+		std::vector<processing::SequencedEvent> optimized;
 		optimized.reserve(m_batchBuffer.size());
 
-		for (auto& event : m_batchBuffer)
+		for (auto& seqEvent : m_batchBuffer)
 		{
 			std::visit(
 				[&](const auto& e) {
@@ -218,7 +230,7 @@ namespace netscope::storage
 						if (it == flowMap.end())
 						{
 							flowMap.emplace(e.flowSnapshot.key, FlowBatchEntry{ optimized.size(), FlowBatchState::UPDATED });
-							optimized.push_back(event);
+							optimized.push_back(seqEvent);
 							//LOG_INFO("Updated");
 						}
 						else
@@ -227,12 +239,12 @@ namespace netscope::storage
 							auto& entry = it->second;
 							if (entry.state == FlowBatchState::CREATED)
 							{
-								auto& created = std::get<processing::FlowCreatedEvent>(optimized[entry.index]);
+								auto& created = std::get<processing::FlowCreatedEvent>(optimized[entry.index].event);
 								created.flowSnapshot = e.flowSnapshot;
 							}
 							else
 							{
-								optimized[entry.index] = event;
+								optimized[entry.index] = seqEvent;
 							}
 						}
 					}
@@ -240,7 +252,7 @@ namespace netscope::storage
 					{
 						//LOG_INFO("Created");
 						flowMap.emplace(e.flowSnapshot.key, FlowBatchEntry{ optimized.size(), FlowBatchState::CREATED });
-						optimized.push_back(event);
+						optimized.push_back(seqEvent);
 
 					}
 					else if constexpr (std::is_same_v<T, processing::FlowClosedEvent>)
@@ -250,34 +262,34 @@ namespace netscope::storage
 						if (it == flowMap.end())
 						{
 							flowMap.emplace(e.flowSnapshot.key, FlowBatchEntry{ optimized.size(), FlowBatchState::CLOSED });
-							optimized.push_back(event);
+							optimized.push_back(seqEvent);
 						}
 						else
 						{
 							auto& entry = it->second;
 							if (entry.state == FlowBatchState::CREATED)
 							{
-								optimized.push_back(event);
+								optimized.push_back(seqEvent);
 								entry.index = optimized.size() - 1;
 								entry.state = FlowBatchState::CLOSED;
 							}
 							else
 							{
-								optimized[entry.index] = event;
+								optimized[entry.index] = seqEvent;
 								entry.state = FlowBatchState::CLOSED;
 							}
 						}
 					}
 					else if constexpr (std::is_same_v<T, processing::ProcessClosedEvent>)
 					{
-						optimized.push_back(event);
+						optimized.push_back(seqEvent);
 					}
 					else
 					{
 						LOG_ERROR("Event Dropped");
 					}
 				},
-				event
+				seqEvent.event
 			);
 		}
 		LOG_INFO("Input batch size: {}", m_batchBuffer.size());
@@ -299,13 +311,13 @@ namespace netscope::storage
 			return res;
 		}
 
-		for (const auto& event : m_batchBuffer)
+		for (const auto& seqEvent : m_batchBuffer)
 		{
 			std::visit([this, &res](const auto& e)
 				{
 					res = Persist(e);
 				},
-				event
+				seqEvent.event
 			);
 			if (!res)
 			{
@@ -314,27 +326,23 @@ namespace netscope::storage
 			}
 		}
 
-		return m_db.Commit();
-	}
-
-	void PersistenceService::HandleEvent(const processing::FlowCreatedEvent& event)
-	{
-		m_queue.Push(event);
-	}
-
-	void PersistenceService::HandleEvent(const processing::FlowUpdatedEvent& event)
-	{
-		m_queue.Push(event);
-	}
-
-	void PersistenceService::HandleEvent(const processing::FlowClosedEvent& event)
-	{
-		m_queue.Push(event);
-	}
-
-	void PersistenceService::HandleEvent(const processing::ProcessClosedEvent& event)
-	{
-		m_queue.Push(event);
+		if (m_batchHighestSeq > 0)
+		{
+			res = m_appStateRepository.Set("committed_watermark", std::to_string(m_batchHighestSeq));
+			if (!res)
+			{
+				m_db.Rollback();
+				return res;
+			}
+		}
+		
+		res = m_db.Commit();
+		if (!res)
+		{
+			m_db.Rollback();
+			return res;
+		}
+		return res;
 	}
 
 	DatabaseResult PersistenceService::Persist(const processing::FlowCreatedEvent& event)

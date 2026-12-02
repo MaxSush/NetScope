@@ -142,6 +142,22 @@ namespace netscope
 			{
 				config.reportInterval = Seconds(*v);
 			}
+
+			// IPC
+			if (auto v = tbl["ipc"]["socket_path"].value<std::string>())
+			{
+				config.socketPath = *v;
+			}
+
+			if (auto v = tbl["ipc"]["queue_capacity"].value<int64_t>())
+			{
+				config.ipcQueueCapacity = static_cast<size_t>(*v);
+			}
+
+			if (auto v = tbl["ipc"]["heartbeat_interval_secs"].value<int64_t>())
+			{
+				config.heartbeatInterval = Seconds(*v);
+			}
 		}
 		catch (toml::parse_error& err)
 		{

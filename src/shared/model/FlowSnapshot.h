@@ -23,6 +23,8 @@ namespace netscope::flow
 			ifindex = event.ifindex;
 		}
 
+		uint64_t flow_id = 0;
+
 		FlowKey key;
 
 		Endpoint source;

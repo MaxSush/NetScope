@@ -39,6 +39,16 @@ namespace netscope::flow
 		return m_family == AddressFamily::IPv6;
 	}
 
+	uint32_t IPAddress::GetIPv4Raw() const
+	{
+		return m_address.ipv4;
+	}
+
+	const std::array<uint8_t, 16>& IPAddress::GetIPv6Raw() const
+	{
+		return m_address.ipv6;
+	}
+
 	std::string IPAddress::ToString() const
 	{
 		char buffer[INET6_ADDRSTRLEN];

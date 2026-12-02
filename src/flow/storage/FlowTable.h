@@ -7,6 +7,7 @@
 
 #include <unordered_map>
 #include <shared_mutex>
+#include <atomic>
 
 namespace netscope::processing
 {
@@ -44,6 +45,7 @@ namespace netscope::flow
 		std::unordered_map<FlowKey, Flow> m_flows;
 
 		mutable std::shared_mutex m_mutex;
+		std::atomic<uint64_t> m_next_flow_id{ 1 };
 	};
 
 	template<typename Func>

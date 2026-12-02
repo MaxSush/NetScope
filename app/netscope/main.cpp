@@ -40,6 +40,7 @@ int main(int argc, char* argv[])
 	LOG_INFO("BPF Object: {}", config.bpfObjectPath);
 	LOG_INFO("Ignored processes: {}", config.ignoredProcesses.size());
 
+	std::signal(SIGPIPE, SIG_IGN);
 	std::signal(SIGINT, SignalHandler);
 	std::signal(SIGTERM, SignalHandler);
 

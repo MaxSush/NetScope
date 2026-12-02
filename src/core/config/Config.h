@@ -52,6 +52,11 @@ namespace netscope
 		// DISPLAY
 		Seconds reportInterval{ 1 };
 
+		// IPC
+		std::string socketPath = "/run/netscope/netscope.sock";
+		size_t ipcQueueCapacity = 16384;
+		Seconds heartbeatInterval{ 5 };
+
 	private:
 		static std::optional<Config> s_instance;
 	};

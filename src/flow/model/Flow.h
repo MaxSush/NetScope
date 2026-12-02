@@ -21,6 +21,9 @@ namespace netscope::flow
 
 		void Update(const NetworkEvent& event);
 
+		void SetFlowId(uint64_t id) { m_snapshot.flow_id = id; }
+		uint64_t GetFlowId() const { return m_snapshot.flow_id; }
+
 		pid_t GetPID() const;
 		const FlowKey& GetKey() const;
 

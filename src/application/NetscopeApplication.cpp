@@ -1,6 +1,9 @@
 #include "NetscopeApplication.h"
+#include "NetscopeApplication.h"
 #include <logger/Logger.h>
 #include <schema/SchemaManager.h>
+
+#include <random>
 
 namespace netscope
 {
@@ -16,7 +19,9 @@ namespace netscope
 		m_rdnsResolver(m_dnsCache),
 		m_hostnameLoader(m_dnsCache),
 		m_persistenceService(m_database, m_dnsCache, m_rdnsResolver),
-		m_lifecycleScheduler(m_coordinator)
+		m_lifecycleScheduler(m_coordinator),
+		m_ipcServer(m_dnsCache, Config::Get().socketPath, 
+			m_instanceId, static_cast<uint32_t>(getpid()), Config::Get().ipcQueueCapacity)
 	{
 		m_pipeline.AddStage(m_processManager);
 		m_pipeline.AddStage(m_flowManager);
@@ -24,7 +29,8 @@ namespace netscope
 		m_lifecycleScheduler.AddProcessor(m_processManager);
 		m_lifecycleScheduler.AddProcessor(m_flowManager);
 
-		m_coordinator.Subscribe(m_persistenceService);
+		m_coordinator.SubscribeOrdered(m_persistenceService);
+		m_coordinator.SubscribeOrdered(m_ipcServer);
 	}
 
 	bool NetscopeApplication::Start()
@@ -34,10 +40,10 @@ namespace netscope
 			return false;
 		}
 
-		storage::AppStateRepository appState(m_database);
-		appState.Set("daemon_pid", std::to_string(getpid()));
-		appState.Set("schema_version", "1");
-		appState.Set("started_at", std::to_string(ToUnixMilliseconds(System_Clock::now())));
+		if (!StartupAppState())
+		{
+			return false;
+		}
 
 		if (!m_capture.Initialize())
 		{
@@ -59,6 +65,11 @@ namespace netscope
 				{
 					m_persistenceService.Run();
 				}
+			});
+
+		m_ipcThread = std::thread([this]()
+			{
+				m_ipcServer.Run();
 			});
 
 		m_dispatcherThread = std::thread([this]()
@@ -85,6 +96,7 @@ namespace netscope
 					LOG_TRACE("LifecycleScheduler tick");
 
 					m_lifecycleScheduler.Process();
+					m_ipcServer.SetActiveFlowCount(static_cast<uint32_t>(m_flowManager.ActiveFlowCount()));
 				}
 			});
 
@@ -158,6 +170,7 @@ namespace netscope
 		m_rdnsResolver.Stop();
 
 		m_queue.Shutdown();
+		m_ipcServer.Stop();
 		m_persistenceService.Stop();
 
 		if(m_captureRuntimeThread.joinable())
@@ -188,6 +201,11 @@ namespace netscope
 		if (m_retentionThread.joinable())
 		{
 			m_retentionThread.join();
+		}
+
+		if (m_ipcThread.joinable())
+		{
+			m_ipcThread.join();
 		}
 
 		if (m_hostnameThread.joinable())
@@ -222,5 +240,37 @@ namespace netscope
 			return false;
 		}
 		return true;
+	}
+
+	uint64_t netscope::NetscopeApplication::GenerateInstanceId()
+	{
+		std::random_device rd;
+		return (static_cast<uint64_t>(rd()) << 32) | rd();
+	}
+
+	bool netscope::NetscopeApplication::StartupAppState()
+	{
+		storage::AppStateRepository appState(m_database);
+		auto txRes = m_database.BeginTransaction();
+		if (!txRes)
+		{
+			LOG_ERROR("Failed to start startup state transaction: {}", txRes.message);
+			return false;
+		}
+
+		bool ok = true;
+		ok = ok && static_cast<bool>(appState.Set("instance_id", std::to_string(m_instanceId)));
+		ok = ok && static_cast<bool>(appState.Set("committed_watermark", "0"));
+		ok = ok && static_cast<bool>(appState.Set("daemon_pid", std::to_string(getpid())));
+		ok = ok && static_cast<bool>(appState.Set("started_at", std::to_string(ToUnixMilliseconds(System_Clock::now()))));
+
+		if (!ok || !m_database.Commit())
+		{
+			m_database.Rollback();
+			LOG_ERROR("Failed to persist startup app_state");
+			return false;
+		}
+
+		return ok;
 	}
 }

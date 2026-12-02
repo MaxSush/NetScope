@@ -13,6 +13,7 @@ add_library(NetScopeShared STATIC
     "activity/FlowClosedEvent.h" "activity/ProcessClosedEvent.h" "activity/FlowCreatedEvent.h" "activity/FlowUpdatedEvent.h"
     "pipeline/LifecycleContext.h" "pipeline/ProcessingContext.h" 
     "pipeline/ILifecycleProcessor.h" "pipeline/IContextProcessor.h"
+    "activity/DomainEvent.h"
 )
 
 target_include_directories(NetScopeShared

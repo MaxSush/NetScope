@@ -16,6 +16,8 @@
 #include <persistence/PersistenceService.h>
 #include <database/SQLiteDatabase.h>
 
+#include <server/IpcStreamServer.h>
+
 namespace netscope
 {
 	class NetscopeApplication
@@ -29,6 +31,11 @@ namespace netscope
 		bool InitializeDatabase();
 
 	private:
+		static uint64_t GenerateInstanceId();
+		uint64_t m_instanceId = GenerateInstanceId();
+
+		bool StartupAppState();
+
 		EventQueue<NetworkEvent> m_queue;
 		CaptureRuntime m_capture;
 
@@ -51,6 +58,8 @@ namespace netscope
 		storage::SQLiteDatabase m_database;
 		storage::PersistenceService m_persistenceService;
 
+		ipc::IpcStreamServer m_ipcServer;
+
 		std::thread m_captureRuntimeThread;
 		std::thread m_persistenceServiceThread;
 		std::thread m_dispatcherThread;
@@ -59,9 +68,12 @@ namespace netscope
 		std::thread m_hostnameThread;
 		std::thread m_rdnsThread;
 		std::thread m_retentionThread;
+		std::thread m_ipcThread;
 
 		std::atomic<bool> m_running = false;
 
 		bool m_hostnameAvailable = false;
+
+
 	};
 }

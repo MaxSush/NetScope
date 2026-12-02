@@ -4,6 +4,11 @@
 #include <model/FlowResult.h>
 #include <logger/Logger.h>
 
+#include <activity/FlowCreatedEvent.h>
+#include <activity/FlowUpdatedEvent.h>
+#include <activity/FlowClosedEvent.h>
+#include <activity/ProcessClosedEvent.h>
+
 
 namespace netscope::processing
 {
@@ -21,23 +26,32 @@ namespace netscope::processing
 			case flow::FlowChange::CREATED:
 				if (context.process.has_value())
 				{
-					m_flowCreatedBus.Publish({ context.flow->GetSnapshot(), context.process->GetProcess() });
+					FlowCreatedEvent evt{ context.flow->GetSnapshot(), context.process->GetProcess() };
+					PublishOrdered(std::move(evt));
 				}
 				else
 				{
 					process::ProcessInfo unknownProc{};
 					unknownProc.pid = context.input.pid;
 					unknownProc.name = "Unknown";
-					m_flowCreatedBus.Publish({ context.flow->GetSnapshot(), unknownProc });
+
+					FlowCreatedEvent evt{ context.flow->GetSnapshot(), unknownProc };
+					PublishOrdered(std::move(evt));
 				}
 				break;
 			case flow::FlowChange::UPDATED:
 			case flow::FlowChange::RESUMED:
-				m_flowUpdatedBus.Publish({ context.flow->GetSnapshot() });
-				break;
+				{
+					FlowUpdatedEvent evt{ context.flow->GetSnapshot() };
+					PublishOrdered(std::move(evt));
+					break;
+				}
 			case flow::FlowChange::CLOSED:
-				m_flowClosedBus.Publish({ context.flow->GetSnapshot() });
+			{
+				FlowClosedEvent evt{ context.flow->GetSnapshot() };
+				PublishOrdered(std::move(evt));
 				break;
+			}
 			default:
 				break;
             }
@@ -46,13 +60,15 @@ namespace netscope::processing
 		// Multi-flow result (PROCESS_EXITED)
 		for (const auto& closedFlow : context.closedFlows)
 		{
-			m_flowClosedBus.Publish({ closedFlow.GetSnapshot() });
+			FlowClosedEvent evt{ closedFlow.GetSnapshot() };
+			PublishOrdered(std::move(evt));
 		}
 
 		// Process exit event
 		if (context.process.has_value() && context.process->IsExited())
 		{
-			m_processClosedBus.Publish({ context.process->GetProcess() });
+			ProcessClosedEvent evt{ context.process->GetProcess() };
+			PublishOrdered(std::move(evt));
 		}
 	}
 
@@ -63,19 +79,45 @@ namespace netscope::processing
             switch (flow.change)
             {
             case flow::FlowChange::IDLE:
-				m_flowUpdatedBus.Publish({ flow.GetSnapshot() });
+			{
+				FlowUpdatedEvent evt{ flow.GetSnapshot() };
+				PublishOrdered(std::move(evt));
 				break;
+			}
 			case flow::FlowChange::CLOSED:
-				m_flowClosedBus.Publish({ flow.GetSnapshot() });
+			{
+				FlowClosedEvent evt{ flow.GetSnapshot() };
+				PublishOrdered(std::move(evt));
 				break;
+			}
 			default:
                 break;
             }
 		}
+
 		for (const auto& processResult : context.exitedProcess)
 		{
-			m_processClosedBus.Publish({ processResult.process });
+			ProcessClosedEvent evt{ processResult.process };
+			PublishOrdered(std::move(evt));
 		}
     }
+
+	void NetworkCoordinator::SubscribeOrdered(core::IOrderedEventSubscriber& subscriber)
+	{
+		m_orderedSubscribers.push_back(&subscriber);
+	}
+
+	void NetworkCoordinator::PublishOrdered(DomainEvent event)
+	{
+		std::lock_guard lock(m_publishMutex);
+
+		uint64_t seq = m_nextSeq.fetch_add(1);
+		SequencedEvent seqEvent{ seq, std::move(event) };
+
+		for (auto* sub : m_orderedSubscribers)
+		{
+			sub->OnOrderedEvent(seqEvent);
+		}
+	}
 
 }

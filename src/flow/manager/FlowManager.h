@@ -18,6 +18,8 @@ namespace netscope::flow
 
 		std::vector<FlowSnapshot> GetSnapshot() const;
 
+		size_t ActiveFlowCount() const { return m_Table.Size(); }
+
 		void Clear();
 
 	private:

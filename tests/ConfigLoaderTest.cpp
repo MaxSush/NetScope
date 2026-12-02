@@ -62,6 +62,8 @@ tcp_idle_hard_timeout_secs = 300
 
 [persistence]
 batch_size = 500
+
+[retention]
 retention_hours = 24
     )";
 

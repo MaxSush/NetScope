@@ -16,6 +16,7 @@ target_link_libraries(NetScopeApplication
     NetScopePresentation
     NetScopePacketCapture
     NetScopeStorage
+    NetScopeIpc
 )
 
 target_compile_features(NetScopeApplication PUBLIC cxx_std_17)

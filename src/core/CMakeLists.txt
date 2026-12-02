@@ -8,7 +8,6 @@ add_library(NetScopeCore STATIC
    "time/TimeUtils.h" 
    "format/ByteFormatter.cpp" "format/ByteFormatter.h" 
    "utilities/Expected.h"
-   "event/IEventSubscriber.h" "event/DomainEventBus.h"
    "config/Config.h" "config/ConfigLoader.cpp"
 )
 

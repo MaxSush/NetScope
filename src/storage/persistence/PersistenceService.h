@@ -12,11 +12,8 @@
 
 #include <FlowHash.h>
 
-#include <event/IEventSubscriber.h>
-#include <activity/FlowUpdatedEvent.h>
-#include <activity/FlowCreatedEvent.h>
-#include <activity/FlowClosedEvent.h>
-#include <activity/ProcessClosedEvent.h>
+#include <event/IOrderedEventSubscriber.h>
+#include <activity/DomainEvent.h>
 
 #include <thread>
 #include <atomic>
@@ -24,19 +21,9 @@
 
 namespace netscope::storage
 {
+	using PersistenceEvent = processing::SequencedEvent;
 
-	using PersistenceEvent = std::variant<
-		processing::FlowCreatedEvent,
-		processing::FlowUpdatedEvent,
-		processing::FlowClosedEvent,
-		processing::ProcessClosedEvent
-	>;
-
-	class PersistenceService : 
-		public core::IEventSubscriber<processing::FlowCreatedEvent>,
-		public core::IEventSubscriber<processing::FlowUpdatedEvent>,
-		public core::IEventSubscriber<processing::FlowClosedEvent>,
-		public core::IEventSubscriber<processing::ProcessClosedEvent>
+	class PersistenceService : public core::IOrderedEventSubscriber
 	{
 	public:
 		explicit PersistenceService(IDatabase& database, const hostname::DnsCache& dnsCache, hostname::RdnsResolver& rdnsResolver);
@@ -44,6 +31,9 @@ namespace netscope::storage
 		void Run();
 		void Stop();
 		void RunRetention();
+
+		// IOrderedEventSubscriber methods
+		void OnOrderedEvent(const processing::SequencedEvent& event) override;
 
 	private:
 		enum class FlowBatchState
@@ -72,6 +62,7 @@ namespace netscope::storage
 		std::unordered_map<flow::FlowKey, flow::FlowStatistics> m_lastPersistedStats;
 
 		std::vector<PersistenceEvent> m_batchBuffer;
+		uint64_t m_batchHighestSeq = 0;
 		std::unordered_map<uint32_t, int64_t> m_processIdCache;
 
 		const hostname::DnsCache& m_dnsCache;
@@ -89,11 +80,6 @@ namespace netscope::storage
 		void BuildBatch();
 		void Optimize();
 		DatabaseResult PersistBatch();
-
-		void HandleEvent(const processing::FlowCreatedEvent& event) override;
-		void HandleEvent(const processing::FlowUpdatedEvent& event) override;
-		void HandleEvent(const processing::FlowClosedEvent& event) override;
-		void HandleEvent(const processing::ProcessClosedEvent& event) override;
 
 		DatabaseResult Persist(const processing::FlowCreatedEvent& event);
 		DatabaseResult Persist(const processing::FlowUpdatedEvent& event);
