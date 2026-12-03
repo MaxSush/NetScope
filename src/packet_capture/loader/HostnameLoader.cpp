@@ -1,5 +1,10 @@
 #include "HostnameLoader.h"
 
+#include <cerrno>
+#include <cstdarg>
+#include <cstdio>
+#include <cstring>
+
 #include <bpf/libbpf.h>
 #include <bpf/bpf.h>
 #include <ifaddrs.h>
@@ -13,6 +18,31 @@
 
 namespace netscope
 {
+	namespace
+	{
+		libbpf_print_fn_t g_prevLibbpfPrintFn = nullptr;
+
+		// Suppress libbpf's benign extack stderr message when bpf_tc_hook_create()
+		// encounters an already-existing clsact qdisc (-EEXIST).
+		int FilterTcExclusivityPrint(enum libbpf_print_level level, const char* fmt, va_list args)
+		{
+			va_list copy;
+			va_copy(copy, args);
+			char buf[256];
+			std::vsnprintf(buf, sizeof(buf), fmt ? fmt : "", copy);
+			va_end(copy);
+
+			if (std::strstr(buf, "Exclusivity flag on") != nullptr)
+			{
+				return 0;
+			}
+			if (g_prevLibbpfPrintFn)
+			{
+				return g_prevLibbpfPrintFn(level, fmt, args);
+			}
+			return std::vfprintf(stderr, fmt, args);
+		}
+	}
 	HostnameLoader::HostnameLoader(hostname::DnsCache& cache)
 		:m_cache(cache)
 	{
@@ -122,7 +152,18 @@ namespace netscope
 			}
 
 			LIBBPF_OPTS(bpf_tc_hook, hook, .ifindex = ifindex, .attach_point = BPF_TC_INGRESS);
-			bpf_tc_hook_create(&hook);
+			g_prevLibbpfPrintFn = libbpf_set_print(FilterTcExclusivityPrint);
+			int hookErr = bpf_tc_hook_create(&hook);
+			libbpf_set_print(g_prevLibbpfPrintFn);
+			g_prevLibbpfPrintFn = nullptr;
+
+			if (hookErr != 0 && hookErr != -EEXIST)
+			{
+				LOG_WARN("Failed to create TC hook on {}: {}", name, std::strerror(-hookErr));
+				attached.insert(ifindex);
+				continue;
+			}
+			bool hookCreated = (hookErr == 0);
 
 			LIBBPF_OPTS(bpf_tc_opts, dns_opts, .prog_fd = dns_fd);
 			hook.attach_point = BPF_TC_INGRESS;
@@ -138,8 +179,22 @@ namespace netscope
 
 			if (ingress_ok || egress_ok)
 			{
-				m_attachments.push_back({ ifindex, ingress_ok, egress_ok });
+				m_attachments.push_back({
+					ifindex,
+					hookCreated,
+					ingress_ok,
+					(ingress_ok) ? dns_opts.handle : 0,
+					(ingress_ok) ? dns_opts.priority : 0,
+					egress_ok,
+					(egress_ok) ? sni_opts.handle : 0,
+					(egress_ok) ? sni_opts.priority : 0
+				});
 				LOG_INFO("TC attached to {} (dns={}, sni={})", name, ingress_ok, egress_ok);
+			}
+			else if (hookCreated)
+			{
+				hook.attach_point = static_cast<bpf_tc_attach_point>(BPF_TC_INGRESS | BPF_TC_EGRESS);
+				bpf_tc_hook_destroy(&hook);
 			}
 
 			attached.insert(ifindex);
@@ -156,12 +211,23 @@ namespace netscope
 			LIBBPF_OPTS(bpf_tc_hook, hook, .ifindex = att.ifindex);
 			if (att.ingress)
 			{
+				LIBBPF_OPTS(bpf_tc_opts, opts,
+					.handle = att.ingressHandle,
+					.priority = att.ingressPriority);
 				hook.attach_point = BPF_TC_INGRESS;
-				bpf_tc_hook_destroy(&hook);
+				bpf_tc_detach(&hook, &opts);
 			}
 			if (att.egress)
 			{
+				LIBBPF_OPTS(bpf_tc_opts, opts,
+					.handle = att.egressHandle,
+					.priority = att.egressPriority);
 				hook.attach_point = BPF_TC_EGRESS;
+				bpf_tc_detach(&hook, &opts);
+			}
+			if (att.hookCreated)
+			{
+				hook.attach_point = static_cast<bpf_tc_attach_point>(BPF_TC_INGRESS | BPF_TC_EGRESS);
 				bpf_tc_hook_destroy(&hook);
 			}
 		}

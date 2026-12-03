@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <vector>
 #include <set>
 
@@ -29,8 +30,13 @@ namespace netscope
 		struct TcAttachment
 		{
 			int ifindex;
+			bool hookCreated;
 			bool ingress;
+			uint32_t ingressHandle;
+			uint32_t ingressPriority;
 			bool egress;
+			uint32_t egressHandle;
+			uint32_t egressPriority;
 		};
 
 		std::vector<TcAttachment> m_attachments;

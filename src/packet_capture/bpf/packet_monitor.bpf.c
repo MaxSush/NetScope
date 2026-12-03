@@ -131,15 +131,22 @@ static __always_inline int emit_tcp_event(struct sock* sk, __u8 protocol, __u64 
 }
 
 SEC("fentry/tcp_sendmsg")
-int BPF_PROG(trace_send, struct sock *sk, struct msghdr *msg, size_t size, size_t copied, struct ubuf_info *uarg)
+int BPF_PROG(trace_send, struct sock* sk, struct msghdr* msg, size_t size)
 {
 	return emit_tcp_event(sk, IPPROTO_TCP, size, DIRECTION_OUT);
 }
 
 SEC("fexit/tcp_recvmsg")
-int BPF_PROG(trace_recv, struct sock* sk, struct sk_buff* skb, int offset, struct msghdr* msg, int remaining_len, int ret)
+int BPF_PROG(trace_recv, struct sock* sk, struct msghdr* msg, size_t len, int flags)
 {
-	if (ret <= 0) {
+	__u64 raw_ret = 0;
+	if (bpf_get_func_ret(ctx, &raw_ret) != 0)
+	{
+		return 0;
+	}
+	int ret = (int)raw_ret;
+	if (ret <= 0)
+	{
 		return 0;
 	}
 	return emit_tcp_event(sk, IPPROTO_TCP, (__u64)ret, DIRECTION_IN);
@@ -219,8 +226,14 @@ int BPF_PROG(trace_udp_send, struct sock* sk, struct msghdr* msg, size_t size)
 }
 
 SEC("fexit/udp_recvmsg")
-int BPF_PROG(trace_udp_recv, struct sock* sk, struct msghdr* msg, size_t len, int flags, int* addr_len, int ret)
+int BPF_PROG(trace_udp_recv, struct sock* sk, struct msghdr* msg, size_t len, int flags)
 {
+	__u64 raw_ret = 0;
+	if (bpf_get_func_ret(ctx, &raw_ret) != 0)
+	{
+		return 0;
+	}
+	int ret = (int)raw_ret;
 	if (ret <= 0)
 	{
 		return 0;
