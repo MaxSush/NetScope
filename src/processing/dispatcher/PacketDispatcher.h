@@ -1,9 +1,10 @@
 #pragma once
 #include <event/NetworkEvent.h>
-#include <event/EventQueue.h>
+#include <event/BoundedEventQueue.h>
 #include <pipeline/ProcessingPipeline.h>
 
 #include <atomic>
+#include <functional>
 
 namespace netscope::processing
 {
@@ -12,13 +13,15 @@ namespace netscope::processing
 	class PacketDispatcher
 	{
 	public:
-		explicit PacketDispatcher(EventQueue<NetworkEvent>& queue, ProcessingPipeline& pipeline);
+		explicit PacketDispatcher(BoundedEventQueue<NetworkEvent>& queue, ProcessingPipeline& pipeline, 
+					std::function<void()> onUnhealthy = {});
 
-		void Run();
+		bool Run();
 
 	private:
-		EventQueue<NetworkEvent>& m_queue;
+		BoundedEventQueue<NetworkEvent>& m_queue;
 
 		ProcessingPipeline& m_pipeline;
+		std::function<void()> m_onUnhealthy;
 	};
 }

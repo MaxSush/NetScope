@@ -1,8 +1,8 @@
 #pragma once
 
 #include <event/NetworkEvent.h>
-#include <event/EventQueue.h>
-
+#include <event/BoundedEventQueue.h>
+#include <atomic>
 
 struct bpf_object;
 struct ring_buffer;
@@ -14,13 +14,26 @@ namespace netscope
 	class BPFLoader
 	{
 	public:
-		bool Load(EventQueue<NetworkEvent>& queue);
+		bool Load(BoundedEventQueue<NetworkEvent>& queue);
 		void Unload();
 
 		void Poll();
 
 		void TrackPid(uint32_t pid) const;
 		void UntrackPid(uint32_t pid) const;
+
+		uint64_t UserspaceDrops() const;
+		uint64_t KernelRingbufDrops() const;
+		bool IsCaptureDegraded() const;
+
+	private:
+		struct RingbufContext
+		{
+			BoundedEventQueue<NetworkEvent>* queue = nullptr;
+			std::atomic<uint64_t> userspaceDrops{ 0 };
+		};
+
+		static int HandleEvent(void* ctx, void* data, size_t size);
 
 	private:
 		bpf_object* object = nullptr;
@@ -34,6 +47,8 @@ namespace netscope
 		bpf_link* udpRecvLink = nullptr;
 
 		bpf_map* tracked_map = nullptr;
+		bpf_map* ringbuf_drops_map = nullptr;
 		bpf_link* processExitLink = nullptr;
+		RingbufContext m_context;
 	};
 }

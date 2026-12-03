@@ -1,5 +1,11 @@
 #pragma once
+#include <atomic>
+#include <condition_variable>
+#include <functional>
+#include <mutex>
 #include <thread>
+#include <vector>
+#include <event/BoundedEventQueue.h>
 #include <dispatcher/PacketDispatcher.h>
 #include <coordinator/NetworkCoordinator.h>
 #include <manager/FlowManager.h>
@@ -23,7 +29,8 @@ namespace netscope
 	class NetscopeApplication
 	{
 	public:
-		NetscopeApplication();
+		explicit NetscopeApplication(std::function<void()> onUnhealthy = {});
+		~NetscopeApplication();
 
 		bool Start();
 		void Stop();
@@ -36,7 +43,9 @@ namespace netscope
 
 		bool StartupAppState();
 
-		EventQueue<NetworkEvent> m_queue;
+		std::function<void()> m_onUnhealthy;
+
+		BoundedEventQueue<NetworkEvent> m_queue;
 		CaptureRuntime m_capture;
 
 		processing::NetworkCoordinator m_coordinator;
@@ -70,10 +79,13 @@ namespace netscope
 		std::thread m_retentionThread;
 		std::thread m_ipcThread;
 
-		std::atomic<bool> m_running = false;
+		std::atomic<bool> m_running{ false };
+		std::mutex m_stopMutex;
+		std::condition_variable m_stopCv;
+		std::atomic<bool> m_stopped{ false };
 
 		bool m_hostnameAvailable = false;
 
-
+		std::vector<process::ProcessInfo> m_survivingProcesses;
 	};
 }

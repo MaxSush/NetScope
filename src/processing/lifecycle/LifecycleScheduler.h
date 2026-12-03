@@ -15,6 +15,8 @@ namespace netscope::processing
 
 		void Process();
 
+		void Shutdown();
+
 	private:
 		std::vector<std::reference_wrapper<ILifecycleProcessor>> m_processors;
 

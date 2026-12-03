@@ -28,6 +28,7 @@ namespace netscope::process
 		ProcessInfo process;
 		ProcessState state;
 		std::chrono::steady_clock::time_point lastAccess;
+		std::chrono::steady_clock::time_point lastVerified;
 
 		bool CanEvict(Steady_TimePoint now) const
 		{
@@ -50,14 +51,16 @@ namespace netscope::process
 		std::vector<ProcessInfo> GetProcesses() const;
 		std::optional<ProcessResult> Resolve(uint32_t pid);
 
+		static uint64_t GetBootTimeSeconds();
+		static std::optional<uint64_t> ReadProcessStartTime(uint32_t pid);
+		static std::optional<ProcessInfo> ReadProcessInfo(uint32_t pid);
+		void SeedRecoveredProcesses(const std::vector<ProcessInfo>& recovered);
+
 	private:
 		IBpfTracker& m_tracker;
 
-		bool IsPidDirectory(const std::string& name) const;
-		std::optional<ProcessInfo> ReadProcess(const uint32_t pid) const;
+		static bool IsPidDirectory(const std::string& name);
 		void MarkTerminated(uint32_t pid, processing::ProcessingContext& context);
-
-		uint64_t GetBootTimeSeconds() const;
 
 		std::unordered_map<uint32_t, CachedProcess> m_cache;
 

@@ -1,21 +1,17 @@
 #include <time/Timer.h>
 #include <logger/Logger.h>
-
-#include <thread>
-#include <iostream>
 #include <NetscopeApplication.h>
 #include <config/ConfigLoader.h>
 
 #include <csignal>
+#include <cstring>
+#include <poll.h>
+#include <pthread.h>
+#include <sys/eventfd.h>
+#include <sys/signalfd.h>
+#include <unistd.h>
 
 using namespace netscope;
-
-std::atomic<bool> g_running(true);
-
-void SignalHandler(int)
-{
-	g_running = false;
-}
 
 int main(int argc, char* argv[])
 {
@@ -32,33 +28,93 @@ int main(int argc, char* argv[])
 	}
 
 	Config::Initialize(ConfigLoader::Load(configPath));
-
 	const auto& config = Config::Get();
+	Logger::SetLevel(config.logLevel);
 
-	LOG_INFO("Netscope started.");
-	LOG_INFO("Database: {}", config.databasePath);
-	LOG_INFO("BPF Object: {}", config.bpfObjectPath);
-	LOG_INFO("Ignored processes: {}", config.ignoredProcesses.size());
+	LOG_INFO("Netscope starting. Database={} BPF={}", config.databasePath, config.bpfObjectPath);
 
 	std::signal(SIGPIPE, SIG_IGN);
-	std::signal(SIGINT, SignalHandler);
-	std::signal(SIGTERM, SignalHandler);
 
-	NetscopeApplication app;
-
-	if (!app.Start())
+	// Block SIGINT/SIGTERM before spawning any threads so workers inherit the mask
+	sigset_t mask;
+	sigemptyset(&mask);
+	sigaddset(&mask, SIGINT);
+	sigaddset(&mask, SIGTERM);
+	if (pthread_sigmask(SIG_BLOCK, &mask, nullptr) != 0)
 	{
+		LOG_ERROR("pthread_sigmask failed: {}", std::strerror(errno));
 		return 1;
 	}
 
-	while (g_running)
+	int sfd = signalfd(-1, &mask, SFD_CLOEXEC);
+	int unhealthyFd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+	if (sfd < 0 || unhealthyFd < 0)
 	{
-		std::this_thread::sleep_for(std::chrono::milliseconds(100));
+		LOG_ERROR("Failed to create signal/unhealthy fds: {}", std::strerror(errno));
+		if (sfd >= 0) close(sfd);
+		if (unhealthyFd >= 0) close(unhealthyFd);
+		return 1;
 	}
 
-	LOG_INFO("Shutdown signal received. Stopping NetScope...");
+	// Non-blocking notification callback safe to invoke even under coordinator mutex
+	auto notifyUnhealthy = [unhealthyFd]()
+		{
+			uint64_t one = 1;
+			ssize_t r = write(unhealthyFd, &one, sizeof(one));
+			(void)r;
+		};
+
+	NetscopeApplication app(notifyUnhealthy);
+	if (!app.Start())
+	{
+		app.Stop();
+		close(sfd);
+		close(unhealthyFd);
+		return 1;
+	}
+
+	struct pollfd fds[2]{};
+	fds[0].fd = sfd;
+	fds[0].events = POLLIN;
+	fds[1].fd = unhealthyFd;
+	fds[1].events = POLLIN;
+
+	int exitCode = 0;
+	while (true)
+	{
+		int rc = poll(fds, 2, -1);
+		if (rc < 0)
+		{
+			if (errno == EINTR) continue;
+			LOG_ERROR("poll() failed: {}", std::strerror(errno));
+			exitCode = 1;
+			break;
+		}
+
+		if (fds[1].revents & POLLIN)
+		{
+			uint64_t val = 0;
+			ssize_t r = read(unhealthyFd, &val, sizeof(val));
+			(void)r;
+			LOG_CRITICAL("Unhealthy daemon shutdown requested; stopping NetScope...");
+			exitCode = 1;
+			break;
+		}
+
+		if (fds[0].revents & POLLIN)
+		{
+			struct signalfd_siginfo fdsi {};
+			ssize_t n = read(sfd, &fdsi, sizeof(fdsi));
+			if (n == sizeof(fdsi))
+			{
+				LOG_INFO("Received signal {}; stopping NetScope...", fdsi.ssi_signo);
+				break;
+			}
+		}
+	}
 
 	app.Stop();
-
-	return 0;
+	close(sfd);
+	close(unhealthyFd);
+	return exitCode;
 }

@@ -26,6 +26,7 @@ namespace netscope::flow
 
 		std::optional<FlowResult> CloseFlows(const FlowKey& key, FlowTerminationInfo info);
 		std::vector<FlowResult> CloseFlowsByPid(const uint32_t pid, CloseReason reason);
+		std::vector<FlowResult> CloseAllActive(CloseReason reason);
 
 		void Remove(const FlowKey& key);
 		void Clear();

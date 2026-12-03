@@ -34,6 +34,24 @@ struct
 	__type(value, __u8);
 } tracked_pids SEC(".maps");
 
+struct
+{
+	__uint(type, BPF_MAP_TYPE_ARRAY);
+	__uint(max_entries, 1);
+	__type(key, __u32);
+	__type(value, __u64);
+} ringbuf_drops SEC(".maps");
+
+static __always_inline void record_ringbuf_drop(void)
+{
+	__u32 key = 0;
+	__u64* count = bpf_map_lookup_elem(&ringbuf_drops, &key);
+	if (count)
+	{
+		__sync_fetch_and_add(count, 1);
+	}
+}
+
 /*
  * Read the interface index from the socket's cached route.
  * sk->sk_dst_cache points to a dst_entry whose dev field is
@@ -65,6 +83,7 @@ static __always_inline int emit_tcp_event(struct sock* sk, __u8 protocol, __u64 
 	struct bpf_network_event* event = bpf_ringbuf_reserve(&events, sizeof(*event), 0);
 	if (!event)
 	{
+		record_ringbuf_drop();
 		return 0;
 	}
 
@@ -134,7 +153,10 @@ static __always_inline int emit_udp_event(struct sock* sk, struct msghdr* msg, _
 
 	struct bpf_network_event* event = bpf_ringbuf_reserve(&events, sizeof(*event), 0);
 	if (!event)
+	{
+		record_ringbuf_drop();
 		return 0;
+	}
 
 	event->pid = pid;
 	event->tid = (__u32)pid_tgid;
@@ -220,6 +242,7 @@ int BPF_PROG(trace_set_state, struct sock* sk, int state)
 	event = bpf_ringbuf_reserve(&events, sizeof(*event), 0);
 	if (!event)
 	{
+		record_ringbuf_drop();
 		return 0;
 	}
 
@@ -281,6 +304,7 @@ int BPF_PROG(trace_process_exit, struct task_struct* task)
 	struct bpf_network_event* event = bpf_ringbuf_reserve(&events, sizeof(*event), 0);
 	if (!event)
 	{
+		record_ringbuf_drop();
 		return 0;
 	}
 

@@ -2,6 +2,8 @@ add_executable (NetScope
 	"main.cpp"
 )
 
+set_target_properties(NetScope PROPERTIES OUTPUT_NAME "netscoped")
+
 target_include_directories(NetScope
     PUBLIC
         ${PROJECT_SOURCE_DIR}
@@ -22,4 +24,6 @@ target_compile_options(NetScope PRIVATE
     -Wextra
     -Wpedantic
 )
+
+install(TARGETS NetScope RUNTIME DESTINATION bin)
 

@@ -1,0 +1,24 @@
+[general]
+database_path = "/var/lib/netscope/netscope.db"
+bpf_object_path = "/usr/lib/netscope/packet_monitor.bpf.o"
+hostname_bpf_object_path = "/usr/lib/netscope/hostname_capture.bpf.o"
+log_level = "info"
+raw_queue_capacity = 65536
+shutdown_drain_timeout_ms = 5000
+
+[persistence]
+batch_size = 1000
+batch_delay_ms = 1000
+queue_capacity = 100000
+degraded_timeout_secs = 300
+
+[retention]
+retention_hours = 0
+hourly_retention_days = 7
+daily_retention_days = 365
+check_interval_secs = 3600
+
+[ipc]
+socket_path = "/run/netscope/netscope.sock"
+queue_capacity = 16384
+heartbeat_interval_secs = 5

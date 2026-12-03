@@ -47,6 +47,7 @@ namespace netscope::ipc
 		int m_listenFd = -1;
 		int m_epollFd = -1;
 		int m_shutdownPipe[2] = { -1,-1 };
+		int m_wakeupFd = -1;
 		std::unordered_map<int, ClientConnection> m_clients;
 		std::atomic<bool> m_shutdown{ false };
 

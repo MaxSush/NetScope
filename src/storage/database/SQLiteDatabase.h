@@ -25,6 +25,7 @@ namespace netscope::storage
 		DatabaseResult BeginTransaction() override;
 		DatabaseResult Commit() override;
 		DatabaseResult Rollback() override;
+		DatabaseResult CheckpointWal() override;
 
 	private:
 		sqlite3* m_db = nullptr;

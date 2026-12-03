@@ -1,4 +1,5 @@
 #include "LifecycleScheduler.h"
+#include "LifecycleScheduler.h"
 #include <pipeline/LifecycleContext.h>
 
 namespace netscope::processing
@@ -28,5 +29,15 @@ namespace netscope::processing
 		{
 			processor.get().CleanUpExpired(context.now);
 		}
+	}
+
+	void LifecycleScheduler::Shutdown()
+	{
+		LifecycleContext context(Steady_Clock::now());
+		for (auto processor : m_processors)
+		{
+			processor.get().OnShutdown(context);
+		}
+		m_coordinator.Coordinate(context);
 	}
 }

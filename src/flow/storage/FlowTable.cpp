@@ -1,4 +1,5 @@
 #include "FlowTable.h"
+#include "FlowTable.h"
 
 #include <utility>
 #include <mutex>
@@ -79,6 +80,24 @@ namespace netscope::flow
 		for (auto& [key, flow] : m_flows)
 		{
 			if (flow.GetPID() == pid && flow.GetState() != FlowState::CLOSED)
+			{
+				flow.SetState(FlowState::CLOSED);
+				flow.SetCloseReason(reason);
+				results.emplace_back(FlowResult{ flow.GetSnapshot(), FlowChange::CLOSED });
+			}
+		}
+
+		return results;
+	}
+
+	std::vector<FlowResult> FlowTable::CloseAllActive(CloseReason reason)
+	{
+		std::vector<FlowResult> results;
+		std::unique_lock lock(m_mutex);
+
+		for (auto& [key, flow] : m_flows)
+		{
+			if (flow.GetState() != FlowState::CLOSED)
 			{
 				flow.SetState(FlowState::CLOSED);
 				flow.SetCloseReason(reason);

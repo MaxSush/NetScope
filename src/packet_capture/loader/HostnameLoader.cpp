@@ -6,6 +6,7 @@
 #include <net/if.h>
 
 #include <logger/Logger.h>
+#include <config/Config.h>
 #include <bpf/bpf_hostname_event.h>
 #include <parser/DnsResponseParser.h>
 #include <parser/SniParser.h>
@@ -19,7 +20,7 @@ namespace netscope
 
 	bool HostnameLoader::Load()
 	{
-		m_bpfObject = bpf_object__open_file("hostname_capture.bpf.o", nullptr);
+		m_bpfObject = bpf_object__open_file(Config::Get().hostnameBpfObjectPath.c_str(), nullptr);
 		if (!m_bpfObject)
 		{
 			LOG_ERROR("Failed to open hostname_capture.bpf.o");

@@ -2,7 +2,7 @@
 
 namespace netscope
 {
-	CaptureRuntime::CaptureRuntime(EventQueue<NetworkEvent>& queue)
+	CaptureRuntime::CaptureRuntime(BoundedEventQueue<NetworkEvent>& queue)
 		: m_queue(queue)
 	{
 	}

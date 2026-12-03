@@ -71,3 +71,7 @@ add_custom_command(
 
     COMMENT "Copying BPF objects"
 )
+
+install(FILES ${PACKET_MONITOR_OBJ} ${HOSTNAME_CAPTURE_OBJ}
+    DESTINATION lib/netscope
+)

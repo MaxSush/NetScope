@@ -43,10 +43,17 @@ namespace netscope
 		}
 
 		// CLI OVERRIDE
-		if (overridePath.has_value() && fs::exists(overridePath.value()))
+		if (overridePath.has_value())
 		{
-			LOG_INFO("Loading override config: {}", overridePath.value());
-			ApplyFile(config, overridePath.value());
+			if (fs::exists(overridePath.value()))
+			{
+				LOG_INFO("Loading override config: {}", overridePath.value());
+				ApplyFile(config, overridePath.value());
+			}
+			else
+			{
+				LOG_WARN("Override config file not found: '{}'; using existing/default config", overridePath.value());
+			}
 		}
 
 		return config;
@@ -67,9 +74,27 @@ namespace netscope
 			{
 				config.bpfObjectPath = *v;
 			}
+			if (auto v = tbl["general"]["hostname_bpf_object_path"].value<std::string>())
+			{
+				config.hostnameBpfObjectPath = *v;
+			}
 			if (auto v = tbl["general"]["log_level"].value<std::string>())
 			{
 				config.logLevel = *v;
+			}
+			if (auto v = tbl["general"]["raw_queue_capacity"].value<int64_t>())
+			{
+				if (*v > 0) 
+				{
+					config.rawQueueCapacity = static_cast<size_t>(*v);
+				}
+			}
+			if (auto v = tbl["general"]["shutdown_drain_timeout_ms"].value<int64_t>())
+			{
+				if (*v > 0) 
+				{
+					config.shutdownDrainTimeout = Milliseconds(*v);
+				}
 			}
 
 			// FLOW
@@ -116,6 +141,20 @@ namespace netscope
 			{
 				config.persistenceBatchDelay = Milliseconds(*v);
 			}
+			if (auto v = tbl["persistence"]["queue_capacity"].value<int64_t>())
+			{
+				if (*v > 0) 
+				{
+					config.persistenceQueueCapacity = static_cast<size_t>(*v);
+				}
+			}
+			if (auto v = tbl["persistence"]["degraded_timeout_secs"].value<int64_t>())
+			{
+				if (*v > 0) 
+				{
+					config.persistenceDegradedTimeout = Seconds(*v);
+				}
+			}
 
 			// RETENTION
 			if (auto v = tbl["retention"]["retention_hours"].value<int64_t>())
@@ -129,6 +168,13 @@ namespace netscope
 			if (auto v = tbl["retention"]["daily_retention_days"].value<int64_t>())
 			{
 				config.dailyRetentionDays = static_cast<uint32_t>(*v);
+			}
+			if (auto v = tbl["retention"]["check_interval_secs"].value<int64_t>())
+			{
+				if (*v > 0) 
+				{
+					config.retentionCheckInterval = Seconds(*v);
+				}
 			}
 
 			// LIFECYCLE

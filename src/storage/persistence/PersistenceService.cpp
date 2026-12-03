@@ -1,4 +1,11 @@
 #include "PersistenceService.h"
+#include "PersistenceService.h"
+#include "PersistenceService.h"
+#include "PersistenceService.h"
+#include "PersistenceService.h"
+#include "PersistenceService.h"
+#include "PersistenceService.h"
+#include "PersistenceService.h"
 
 #include <unordered_map>
 #include <logger/Logger.h>
@@ -7,7 +14,8 @@
 
 namespace netscope::storage
 {
-	netscope::storage::PersistenceService::PersistenceService(IDatabase& database, const hostname::DnsCache& dnsCache, hostname::RdnsResolver& rdnsResolver)
+	netscope::storage::PersistenceService::PersistenceService(IDatabase& database, 
+		const hostname::DnsCache& dnsCache, hostname::RdnsResolver& rdnsResolver, std::function<void()> onUnhealthy)
 		: m_processRepository(database),
 		m_flowRepository(database),
 		m_bandwidthRepository(database),
@@ -15,45 +23,148 @@ namespace netscope::storage
 		m_interfaceBandwidthRepository(database),
 		m_db(database),
 		m_dnsCache(dnsCache),
-		m_rdnsResolver(rdnsResolver)
+		m_rdnsResolver(rdnsResolver),
+		m_queue(Config::Get().persistenceQueueCapacity),
+		m_onUnhealthy(std::move(onUnhealthy))
 	{
 		m_batchBuffer.reserve(Config::Get().persistenceBatchSize);
 	}
 
-	void PersistenceService::Run()
+	bool PersistenceService::Run()
 	{
-		try
+		if (m_loopState == BatchLoopState::WAITING_FOR_EVENTS)
 		{
-			BuildBatch();
-
-			Optimize();
-
-			auto res = PersistBatch();
-			if (!res)
+			if (!BuildBatch())
 			{
-				LOG_ERROR("PersistBatch() failed: " + res.message);
+				return false; // Queue drained and shut down
+			}
+			Optimize(); // Runs ONCE per batch
+		}
+		else // RETRY_SAME_BATCH
+		{
+			if (m_stopRequested.load(std::memory_order_acquire))
+			{
+				// One final immediate attempt; do not hold shutdown for degraded_timeout
+				auto finalRes = PersistBatch();
+				if (finalRes)
+				{
+					m_batchBuffer.clear();
+					m_batchHighestSeq = 0;
+					m_loopState = BatchLoopState::WAITING_FOR_EVENTS;
+					return !m_queue.IsShutdown() || !m_queue.Empty();
+				}
+				LOG_ERROR("Shutdown persistence flush failed ({} coalesced events up to seq={}): {}",
+					m_batchBuffer.size(), m_batchHighestSeq, finalRes.message);
+				return false;
+			}
+
+			{
+				std::unique_lock lock(m_retryMutex);
+				m_retryCv.wait_for(lock, Milliseconds(250), [this]()
+					{
+						return m_stopRequested.load(std::memory_order_acquire);
+					});
+			}
+
+			bool timedOut = false;
+			{
+				std::lock_guard lock(m_stateMutex);
+				if (m_hasRetryStart &&
+					(Steady_Clock::now() - m_retryStartedAt) >= Config::Get().persistenceDegradedTimeout)
+				{
+					timedOut = true;
+				}
+			}
+			if (timedOut)
+			{
+				uint64_t ceiling = (m_batchHighestSeq > 0) ? (m_batchHighestSeq - 1) : 0;
+				TransitionToUnhealthy(ceiling, "persistence degraded timeout exceeded");
+				return false;
 			}
 		}
-		catch (const std::runtime_error&)
+
+		// Enforce UNHEALTHY watermark ceiling even for in-flight batches
+		uint64_t ceiling = m_watermarkCeilingSeq.load(std::memory_order_acquire);
+		if (m_batchHighestSeq > ceiling)
 		{
-			return;
+			LOG_WARN("Dropping batch seq={} exceeding UNHEALTHY watermark ceiling={}", m_batchHighestSeq, ceiling);
+			m_batchBuffer.clear();
+			m_batchHighestSeq = 0;
+			m_loopState = BatchLoopState::WAITING_FOR_EVENTS;
+			return false;
 		}
+
+		auto res = PersistBatch();
+		if (res)
+		{
+			m_batchBuffer.clear();
+			m_batchHighestSeq = 0;
+			m_loopState = BatchLoopState::WAITING_FOR_EVENTS;
+			{
+				std::lock_guard lock(m_stateMutex);
+				if (m_health.load(std::memory_order_relaxed) == PersistenceHealth::RETRYING_DB_ERROR)
+				{
+					m_health.store(PersistenceHealth::HEALTHY, std::memory_order_release);
+					m_hasRetryStart = false;
+					LOG_INFO("Persistence recovered from transient DB failure");
+				}
+			}
+			return true;
+		}
+
+		LOG_ERROR("PersistBatch() failed (retaining batch of {} events up to seq={}): {}",
+			m_batchBuffer.size(), m_batchHighestSeq, res.message);
+
+		{
+			std::lock_guard lock(m_stateMutex);
+			if (m_health.load(std::memory_order_relaxed) == PersistenceHealth::HEALTHY)
+			{
+				m_health.store(PersistenceHealth::RETRYING_DB_ERROR, std::memory_order_release);
+				m_retryStartedAt = Steady_Clock::now();
+				m_hasRetryStart = true;
+			}
+		}
+		m_loopState = BatchLoopState::RETRY_SAME_BATCH;
+		return true;
+	}
+
+	void PersistenceService::RunLoop()
+	{
+		{
+			std::lock_guard lock(m_completionMutex);
+			m_workerDone = false;
+		}
+
+		while (Run()) {}
+
+		{
+			std::lock_guard lock(m_completionMutex);
+			m_workerDone = true;
+		}
+		m_completionCv.notify_all();
 	}
 
 	void PersistenceService::Stop()
 	{
+		{
+			std::lock_guard lock(m_retryMutex);
+			m_stopRequested.store(true, std::memory_order_release);
+		}
+		m_retryCv.notify_all();
 		m_queue.Shutdown();
 	}
 
 	void PersistenceService::RunRetention()
 	{
+		std::lock_guard dbLock(m_dbMutex);
+
 		const auto& config = Config::Get();
 		auto now = ToUnixMilliseconds(System_Clock::now());
 
 		auto res = m_db.BeginTransaction();
 		if (!res)
 		{
-			LOG_ERROR("Retention transaction failed : {}", res.message);
+			LOG_ERROR("Retention transaction failed: {}", res.message);
 			return;
 		}
 
@@ -61,146 +172,207 @@ namespace netscope::storage
 		if (config.retentionHours > 0)
 		{
 			int64_t flowCutoff = now - (static_cast<int64_t>(config.retentionHours) * 3600000);
-
 			constexpr auto PurgeFlowSql = R"sql(
-				DELETE FROM flows WHERE state = 'CLOSED' AND last_seen < ?;
-			)sql";
-			
+   			DELETE FROM flows WHERE state = 'CLOSED' AND last_seen < ?;
+   		)sql";
+
 			std::unique_ptr<Statement> statement;
 			res = m_db.Prepare(PurgeFlowSql, statement);
-			if (res)
+			if (!res)
 			{
-				statement->Bind(1, flowCutoff);
-				statement->Execute();
+				LOG_ERROR("Retention Prepare(PurgeFlowSql) failed: {}", res.message);
+				m_db.Rollback();
+				return;
+			}
+			res = statement->Bind(1, flowCutoff);
+			if (!res)
+			{
+				LOG_ERROR("Retention Bind(PurgeFlowSql) failed: {}", res.message);
+				m_db.Rollback();
+				return;
+			}
+			if (statement->Execute() != StepResult::DONE)
+			{
+				LOG_ERROR("Retention Execute(PurgeFlowSql) failed");
+				m_db.Rollback();
+				return;
 			}
 		}
 
-		// 2. Roll up yesterday's hourly data into daily
+		// 2. Roll up yesterday's hourly bandwidth into daily
 		int64_t todayStart = (now / 86400000) * 86400000;
 		int64_t yesterdayStart = todayStart - 86400000;
-		m_bandwidthRepository.RollUpDaily(yesterdayStart);
+		res = m_bandwidthRepository.RollUpDaily(yesterdayStart);
+		if (!res)
+		{
+			LOG_ERROR("Retention RollUpDaily failed: {}", res.message);
+			m_db.Rollback();
+			return;
+		}
 
-		// 3. Purge Bandwidth data
+		// 3. Purge bandwidth data
 		int64_t hourlyCutoff = now - (static_cast<int64_t>(config.hourlyRetentionDays) * 86400000);
-		m_bandwidthRepository.PurgeHourlyBefore(hourlyCutoff);
+		res = m_bandwidthRepository.PurgeHourlyBefore(hourlyCutoff);
+		if (!res)
+		{
+			LOG_ERROR("Retention PurgeHourlyBefore failed: {}", res.message);
+			m_db.Rollback();
+			return; 
+		}
 
 		int64_t dailyCutoff = now - (static_cast<int64_t>(config.dailyRetentionDays) * 86400000);
-		m_bandwidthRepository.PurgeDailyBefore(dailyCutoff);
+		res = m_bandwidthRepository.PurgeDailyBefore(dailyCutoff);
+		if (!res)
+		{
+			LOG_ERROR("Retention PurgeDailyBefore failed: {}", res.message);
+			m_db.Rollback();
+			return;
+		}
 
-		// 4. Purge orphaned processes
+		// 4. Purge orphaned closed processes
 		constexpr auto PurgeOrphanSql = R"sql(
-			DELETE FROM processes
-			WHERE process_id NOT IN (SELECT DISTINCT process_id FROM flows)
-			  AND end_time IS NOT NULL;
-		)sql";
-		m_db.Execute(PurgeOrphanSql);
+   			DELETE FROM processes
+   			WHERE process_id NOT IN (SELECT DISTINCT process_id FROM flows)
+   			  AND end_time IS NOT NULL;
+   		)sql";
+		res = m_db.Execute(PurgeOrphanSql);
+		if (!res)
+		{
+			LOG_ERROR("Retention PurgeOrphanSql failed: {}", res.message);
+			m_db.Rollback();
+			return;
+		}
 
 		// 5. Roll up interface bandwidth
-		m_interfaceBandwidthRepository.RollUpDaily(yesterdayStart);
+		res = m_interfaceBandwidthRepository.RollUpDaily(yesterdayStart);
+		if (!res)
+		{
+			LOG_ERROR("Retention interface RollUpDaily failed: {}", res.message);
+			m_db.Rollback();
+			return;
+		}
 
 		// 6. Purge interface bandwidth data
-		m_interfaceBandwidthRepository.PurgeHourlyBefore(hourlyCutoff);
-		m_interfaceBandwidthRepository.PurgeDailyBefore(dailyCutoff);
+		res = m_interfaceBandwidthRepository.PurgeHourlyBefore(hourlyCutoff);
+		if (!res)
+		{
+			LOG_ERROR("Retention interface PurgeHourlyBefore failed: {}", res.message);
+			m_db.Rollback();
+			return;
+		}
+
+		res = m_interfaceBandwidthRepository.PurgeDailyBefore(dailyCutoff);
+		if (!res)
+		{
+			LOG_ERROR("Retention interface PurgeDailyBefore failed: {}", res.message);
+			m_db.Rollback();
+			return;
+		}
 
 		res = m_db.Commit();
 		if (!res)
 		{
 			LOG_ERROR("Retention commit failed: {}", res.message);
 			m_db.Rollback();
+			return;
 		}
-		else
-		{
-			LOG_INFO("Retention policy executed successfully");
-		}
+
+		LOG_INFO("Retention policy executed successfully");
+	}
+
+	bool PersistenceService::WaitForCompletion(Milliseconds timeout)
+	{
+		std::unique_lock lock(m_completionMutex);
+		return m_completionCv.wait_for(lock, timeout, [this]() { return m_workerDone; });
 	}
 
 	void PersistenceService::OnOrderedEvent(const processing::SequencedEvent& event)
 	{
-		m_queue.Push(event);
+		if (m_health.load(std::memory_order_acquire) == PersistenceHealth::UNHEALTHY)
+		{
+			return; // Never enqueue post-gap events
+		}
+
+		auto pushRes = m_queue.TryPush(event);
+		if (pushRes == QueuePushResult::FULL)
+		{
+			uint64_t ceiling = (event.seq > 0) ? (event.seq - 1) : 0;
+			TransitionToUnhealthy(ceiling, "persistence queue full");
+		}
 	}
 	
-	void PersistenceService::AccumulateBandwidth(int64_t processId, const flow::FlowSnapshot& snapshot, const flow::FlowStatistics& delta)
+	DatabaseResult PersistenceService::AccumulateBandwidth(int64_t processId, const flow::FlowSnapshot& snapshot, const flow::FlowStatistics& delta)
 	{
 		if (delta.uploadBytes == 0 && delta.downloadBytes == 0)
 		{
-			return;
+			return DatabaseResult::Ok();
 		}
 
 		auto now = ToUnixMilliseconds(snapshot.lastSeen);
 		int64_t hourStart = (now / 3600000) * 3600000;
 
-		auto res = m_bandwidthRepository.AccumulateHourly(processId, hourStart, 
-			delta.uploadBytes, delta.downloadBytes, 1);
-
+		auto res = m_bandwidthRepository.AccumulateHourly(
+			processId, hourStart, delta.uploadBytes, delta.downloadBytes, 1);
 		if (!res)
 		{
 			LOG_WARN("Failed to accumulate bandwidth: {}", res.message);
 		}
+		return res;
 	}
 
-	int64_t PersistenceService::ResolveProcessId(const process::ProcessInfo& process)
+	void PersistenceService::TransitionToUnhealthy(uint64_t ceilingSeq, const char* reason)
 	{
-		auto it = m_processIdCache.find(process.pid);
-		if (it != m_processIdCache.end())
+		bool shouldNotify = false;
 		{
-			return it->second;
+			std::lock_guard lock(m_stateMutex);
+			uint64_t prevCeiling = m_watermarkCeilingSeq.load(std::memory_order_relaxed);
+			if (ceilingSeq < prevCeiling)
+			{
+				m_watermarkCeilingSeq.store(ceilingSeq, std::memory_order_release);
+			}
+			if (m_health.load(std::memory_order_relaxed) != PersistenceHealth::UNHEALTHY)
+			{
+				m_health.store(PersistenceHealth::UNHEALTHY, std::memory_order_release);
+				shouldNotify = true;
+			}
 		}
-		auto result = m_processRepository.GetProcessId(process.pid, process.start_time);
-		if (result.HasValue())
+		if (shouldNotify)
 		{
-			m_processIdCache[process.pid] = result.Value();
-			return result.Value();
+			LOG_CRITICAL("Persistence entered UNHEALTHY state ({}): watermark ceiling={}",
+				reason, m_watermarkCeilingSeq.load(std::memory_order_acquire));
+			if (m_onUnhealthy)
+			{
+				// Must ONLY perform non-blocking notification (e.g., write to eventfd)
+				m_onUnhealthy();
+			}
 		}
-		
-		LOG_ERROR("Failed to resolve process_id for pid={}", process.pid);
-		return -1;
 	}
 
-	int64_t PersistenceService::ResolveProcessId(uint32_t pid)
-	{
-		auto it = m_processIdCache.find(pid);
-		if (it != m_processIdCache.end())
-		{
-			return it->second;
-		}
-
-		// Flow update without a cached process_id means we missed the FlowCreated.
-		LOG_WARN("process_id cache miss for pid={}", pid);
-		return -1;
-	}
-
-	void PersistenceService::BuildBatch()
+	bool PersistenceService::BuildBatch()
 	{
 		m_batchBuffer.clear();
+		auto first = m_queue.Pop();
+		if (!first.has_value())
+		{
+			return false;
+		}
+		m_batchBuffer.push_back(std::move(*first));
 
-		m_batchBuffer.push_back(m_queue.Pop());
-
-		auto deadline = std::chrono::steady_clock::now() + Config::Get().persistenceBatchDelay;
-
+		auto deadline = Steady_Clock::now() + Config::Get().persistenceBatchDelay;
 		while (m_batchBuffer.size() < Config::Get().persistenceBatchSize)
 		{
-			auto event = m_queue.TryPop();
-			if (event)
+			if (auto ev = m_queue.TryPop())
 			{
-				m_batchBuffer.push_back(std::move(*event));
+				m_batchBuffer.push_back(std::move(*ev));
 				continue;
 			}
-
 			auto now = Steady_Clock::now();
-			if (now >= deadline)
-			{
-				break;
-			}
-
-			auto remaining = std::chrono::duration_cast<Milliseconds>(deadline - now);
-
-			auto popped = m_queue.PopFor(remaining);
-			if (!popped.has_value())
-			{
-				break;
-			}
+			if (now >= deadline) break;
+			auto popped = m_queue.PopFor(std::chrono::duration_cast<Milliseconds>(deadline - now));
+			if (!popped.has_value()) break; // Timeout or shutdown+empty: flush batch collected so far
 			m_batchBuffer.push_back(std::move(*popped));
 		}
+		return true;
 	}
 
 	void PersistenceService::Optimize()
@@ -302,7 +474,17 @@ namespace netscope::storage
 	{
 		if (m_batchBuffer.empty())
 		{
-			return {};
+			return DatabaseResult::Ok();
+		}
+
+		std::lock_guard dbLock(m_dbMutex);
+
+		// Enforce UNHEALTHY watermark ceiling on ALL paths (including shutdown RETRY_SAME_BATCH flush)
+		if (m_batchHighestSeq > m_watermarkCeilingSeq.load(std::memory_order_acquire))
+		{
+			return DatabaseResult::Failure(
+				DatabaseStatus::FAILED, DatabaseError::UNKNOWN,
+				"Refusing batch exceeding UNHEALTHY watermark ceiling");
 		}
 
 		auto res = m_db.BeginTransaction();
@@ -311,19 +493,27 @@ namespace netscope::storage
 			return res;
 		}
 
+		BatchOverlay overlay;
 		for (const auto& seqEvent : m_batchBuffer)
 		{
-			std::visit([this, &res](const auto& e)
+			std::visit([this, &overlay, &res](const auto& e)
 				{
-					res = Persist(e);
+					res = Persist(overlay, e);
 				},
-				seqEvent.event
-			);
+				seqEvent.event);
 			if (!res)
 			{
 				m_db.Rollback();
 				return res;
 			}
+		}
+
+		if (m_batchHighestSeq > m_watermarkCeilingSeq.load(std::memory_order_acquire))
+		{
+			m_db.Rollback();
+			return DatabaseResult::Failure(
+				DatabaseStatus::FAILED, DatabaseError::UNKNOWN,
+				"Watermark ceiling lowered before commit");
 		}
 
 		if (m_batchHighestSeq > 0)
@@ -335,17 +525,143 @@ namespace netscope::storage
 				return res;
 			}
 		}
-		
+
 		res = m_db.Commit();
 		if (!res)
 		{
 			m_db.Rollback();
 			return res;
 		}
-		return res;
+
+		// ONLY update in-memory caches after durable SQLite commit succeeds
+		ApplyOverlay(overlay);
+		return DatabaseResult::Ok();
 	}
 
-	DatabaseResult PersistenceService::Persist(const processing::FlowCreatedEvent& event)
+	void PersistenceService::ApplyOverlay(const BatchOverlay& overlay)
+	{
+		for (const auto& [key, val] : overlay.statsChanges)
+		{
+			if (val.has_value())
+			{
+				m_lastPersistedStats[key] = *val;
+			}
+			else
+			{
+				m_lastPersistedStats.erase(key);
+			}
+		}
+
+		for (const auto& [flowId, procId] : overlay.flowProcessChanges)
+		{
+			if (procId.has_value())
+			{
+				m_flowProcessIdMap[flowId] = *procId;
+			}
+			else
+			{
+				m_flowProcessIdMap.erase(flowId);
+			}
+		}
+
+		for (const auto& [procKey, procId] : overlay.processIdChanges)
+		{
+			if (procId.has_value())
+			{
+				m_processIdCache[procKey] = *procId;
+			}
+			else
+			{
+				m_processIdCache.erase(procKey);
+			}
+		}
+
+		for (const auto& [pid, procId] : overlay.pidFallbackChanges)
+		{
+			if (procId.has_value())
+			{
+				m_pidFallbackCache[pid] = *procId;
+			}
+			else
+			{
+				m_pidFallbackCache.erase(pid);
+			}
+		}
+	}
+
+	int64_t PersistenceService::ResolveProcessId(BatchOverlay& overlay, const process::ProcessInfo& process)
+	{
+		ProcessIdentityKey key{ process.pid, process.start_time };
+		if (auto ovIt = overlay.processIdChanges.find(key); ovIt != overlay.processIdChanges.end())
+		{
+			if (ovIt->second.has_value())
+			{
+				return *ovIt->second;
+			}
+		}
+		else if (auto it = m_processIdCache.find(key); it != m_processIdCache.end())
+		{
+			return it->second;
+		}
+
+		auto result = m_processRepository.GetProcessId(process.pid, process.start_time);
+		if (result.HasValue())
+		{
+			overlay.processIdChanges[key] = result.Value();
+			return result.Value();
+		}
+
+		LOG_ERROR("Failed to resolve process_id for pid={} start_time={}", process.pid, process.start_time);
+		return -1;
+	}
+
+	int64_t PersistenceService::ResolveProcessIdForFlow(const BatchOverlay& overlay, uint64_t flowId, uint32_t pid) const
+	{
+		if (auto ovFlowIt = overlay.flowProcessChanges.find(flowId); ovFlowIt != overlay.flowProcessChanges.end())
+		{
+			if (ovFlowIt->second.has_value())
+			{
+				return *ovFlowIt->second;
+			}
+		}
+		else if (auto flowIt = m_flowProcessIdMap.find(flowId); flowIt != m_flowProcessIdMap.end())
+		{
+			return flowIt->second;
+		}
+
+		if (auto ovPidIt = overlay.pidFallbackChanges.find(pid); ovPidIt != overlay.pidFallbackChanges.end())
+		{
+			if (ovPidIt->second.has_value())
+			{
+				return *ovPidIt->second;
+			}
+			LOG_WARN("process_id tombstoned for pid={} flow_id={}", pid, flowId);
+			return -1;
+		}
+
+		if (auto pidIt = m_pidFallbackCache.find(pid); pidIt != m_pidFallbackCache.end())
+		{
+			return pidIt->second;
+		}
+
+		LOG_WARN("process_id cache miss for pid={} flow_id={}", pid, flowId);
+		return -1;
+	}
+
+	flow::FlowStatistics PersistenceService::LookupLastStats(const BatchOverlay& overlay, const flow::FlowKey& key) const
+	{
+		if (auto ovIt = overlay.statsChanges.find(key); ovIt != overlay.statsChanges.end())
+		{
+			return ovIt->second.value_or(flow::FlowStatistics{});
+		}
+		if (auto it = m_lastPersistedStats.find(key); it != m_lastPersistedStats.end())
+		{
+			return it->second;
+		}
+		return flow::FlowStatistics{};
+	}
+
+	DatabaseResult PersistenceService::Persist(BatchOverlay& overlay, const processing::FlowCreatedEvent& event)
 	{
 		auto res = m_processRepository.Upsert(event.process);
 		if (!res)
@@ -353,48 +669,53 @@ namespace netscope::storage
 			return res;
 		}
 
-		int64_t processId = ResolveProcessId(event.process);
+		int64_t processId = ResolveProcessId(overlay, event.process);
 		if (processId == -1)
 		{
 			return DatabaseResult::Failure(
 				DatabaseStatus::FAILED, DatabaseError::UNKNOWN,
-				"Failed to resolve process_id"
-			);
+				"Failed to resolve process_id");
 		}
 
-		
 		auto hostname = ResolveHostname(event.flowSnapshot.key.destination.address);
 		auto interfaceName = ResolveInterfaceName(event.flowSnapshot);
 
-		res =  m_flowRepository.Upsert(event.flowSnapshot, processId, hostname, interfaceName);
+		res = m_flowRepository.Upsert(event.flowSnapshot, processId, hostname, interfaceName);
 		if (!res)
 		{
 			return res;
 		}
 
 		const auto& stats = event.flowSnapshot.statistics;
-		AccumulateBandwidth(processId, event.flowSnapshot, stats);
+		res = AccumulateBandwidth(processId, event.flowSnapshot, stats);
+		if (!res)
+		{
+			return res;
+		}
 
 		if (interfaceName.has_value())
 		{
-			AccumulateInterfaceBandwidth(*interfaceName, event.flowSnapshot, stats);
+			res = AccumulateInterfaceBandwidth(*interfaceName, event.flowSnapshot, stats);
+			if (!res)
+			{
+				return res;
+			}
 		}
 
-		m_lastPersistedStats[event.flowSnapshot.key] = stats;
-
+		overlay.flowProcessChanges[event.flowSnapshot.flow_id] = processId;
+		overlay.pidFallbackChanges[event.process.pid] = processId;
+		overlay.statsChanges[event.flowSnapshot.key] = stats;
 		return DatabaseResult::Ok();
-
 	}
 
-	DatabaseResult PersistenceService::Persist(const processing::FlowUpdatedEvent& event)
+	DatabaseResult PersistenceService::Persist(BatchOverlay& overlay, const processing::FlowUpdatedEvent& event)
 	{
-		int64_t processId = ResolveProcessId(event.flowSnapshot.pid);
+		int64_t processId = ResolveProcessIdForFlow(overlay, event.flowSnapshot.flow_id, event.flowSnapshot.pid);
 		if (processId == -1)
 		{
 			return DatabaseResult::Failure(
 				DatabaseStatus::FAILED, DatabaseError::UNKNOWN,
-				"process_id not found in cache for flow update"
-			);
+				"process_id not found in cache for flow update");
 		}
 
 		auto hostname = ResolveHostname(event.flowSnapshot.key.destination.address);
@@ -406,95 +727,94 @@ namespace netscope::storage
 			return res;
 		}
 
-		// Compute delta
 		const auto& stats = event.flowSnapshot.statistics;
+		const auto prev = LookupLastStats(overlay, event.flowSnapshot.key);
 		flow::FlowStatistics delta{};
+		delta.uploadBytes = (stats.uploadBytes >= prev.uploadBytes) ? (stats.uploadBytes - prev.uploadBytes) : 0;
+		delta.downloadBytes = (stats.downloadBytes >= prev.downloadBytes) ? (stats.downloadBytes - prev.downloadBytes) : 0;
+		delta.uploadPackets = (stats.uploadPackets >= prev.uploadPackets) ? (stats.uploadPackets - prev.uploadPackets) : 0;
+		delta.downloadPackets = (stats.downloadPackets >= prev.downloadPackets) ? (stats.downloadPackets - prev.downloadPackets) : 0;
 
-		auto it = m_lastPersistedStats.find(event.flowSnapshot.key);
-		if (it != m_lastPersistedStats.end())
+		res = AccumulateBandwidth(processId, event.flowSnapshot, delta);
+		if (!res)
 		{
-			const auto& prev = it->second;
-			delta.uploadBytes = stats.uploadBytes - prev.uploadBytes;
-			delta.downloadBytes = stats.downloadBytes - prev.downloadBytes;
-			delta.uploadPackets = stats.uploadPackets - prev.uploadPackets;
-			delta.downloadPackets = stats.downloadPackets - prev.downloadPackets;
+			return res;
 		}
-		else
-		{
-			delta = stats;
-		}
-
-		AccumulateBandwidth(processId, event.flowSnapshot, delta);
 
 		if (interfaceName.has_value())
 		{
-			AccumulateInterfaceBandwidth(*interfaceName, event.flowSnapshot, delta);
+			res = AccumulateInterfaceBandwidth(*interfaceName, event.flowSnapshot, delta);
+			if (!res)
+			{
+				return res;
+			}
 		}
 
-		m_lastPersistedStats[event.flowSnapshot.key] = stats;
-
+		overlay.statsChanges[event.flowSnapshot.key] = stats;
 		return DatabaseResult::Ok();
 	}
 
-	DatabaseResult PersistenceService::Persist(const processing::FlowClosedEvent& event)
+	DatabaseResult PersistenceService::Persist(BatchOverlay& overlay, const processing::FlowClosedEvent& event)
 	{
-		int64_t processId = ResolveProcessId(event.flowSnapshot.pid);
+		int64_t processId = ResolveProcessIdForFlow(overlay, event.flowSnapshot.flow_id, event.flowSnapshot.pid);
 		if (processId == -1)
 		{
 			return DatabaseResult::Failure(
 				DatabaseStatus::FAILED, DatabaseError::UNKNOWN,
-				"process_id not found in cache for flow close"
-			);
+				"process_id not found in cache for flow close");
 		}
 
 		auto hostname = ResolveHostname(event.flowSnapshot.key.destination.address);
 		auto interfaceName = ResolveInterfaceName(event.flowSnapshot);
 
-		auto res =  m_flowRepository.Upsert(event.flowSnapshot, processId, hostname, interfaceName);
+		auto res = m_flowRepository.Upsert(event.flowSnapshot, processId, hostname, interfaceName);
 		if (!res)
 		{
 			return res;
 		}
 
 		const auto& stats = event.flowSnapshot.statistics;
+		const auto prev = LookupLastStats(overlay, event.flowSnapshot.key);
 		flow::FlowStatistics delta{};
+		delta.uploadBytes = (stats.uploadBytes >= prev.uploadBytes) ? (stats.uploadBytes - prev.uploadBytes) : 0;
+		delta.downloadBytes = (stats.downloadBytes >= prev.downloadBytes) ? (stats.downloadBytes - prev.downloadBytes) : 0;
+		delta.uploadPackets = (stats.uploadPackets >= prev.uploadPackets) ? (stats.uploadPackets - prev.uploadPackets) : 0;
+		delta.downloadPackets = (stats.downloadPackets >= prev.downloadPackets) ? (stats.downloadPackets - prev.downloadPackets) : 0;
 
-		auto it = m_lastPersistedStats.find(event.flowSnapshot.key);
-		if (it != m_lastPersistedStats.end())
+		res = AccumulateBandwidth(processId, event.flowSnapshot, delta);
+		if (!res)
 		{
-			const auto& prev = it->second;
-			delta.uploadBytes = stats.uploadBytes - prev.uploadBytes;
-			delta.downloadBytes = stats.downloadBytes - prev.downloadBytes;
-			delta.uploadPackets = stats.uploadPackets - prev.uploadPackets;
-			delta.downloadPackets = stats.downloadPackets - prev.downloadPackets;
+			return res;
 		}
-		else
-		{
-			delta = stats;
-		}
-
-		AccumulateBandwidth(processId, event.flowSnapshot, delta);
 
 		if (interfaceName.has_value())
 		{
-			AccumulateInterfaceBandwidth(*interfaceName, event.flowSnapshot, delta);
+			res = AccumulateInterfaceBandwidth(*interfaceName, event.flowSnapshot, delta);
+			if (!res)
+			{
+				return res;
+			}
 		}
 
-		m_lastPersistedStats.erase(event.flowSnapshot.key);
-
+		overlay.statsChanges[event.flowSnapshot.key] = std::nullopt;
+		overlay.flowProcessChanges[event.flowSnapshot.flow_id] = std::nullopt;
 		return DatabaseResult::Ok();
 	}
 
-	DatabaseResult netscope::storage::PersistenceService::Persist(const processing::ProcessClosedEvent& event)
+	DatabaseResult PersistenceService::Persist(BatchOverlay& overlay, const processing::ProcessClosedEvent& event)
 	{
 		auto res = m_processRepository.Upsert(event.processInfo);
+		if (!res)
+		{
+			return res;
+		}
 
-		// evict from cache
-		m_processIdCache.erase(event.processInfo.pid);
-
-		return res;
+		overlay.processIdChanges[ProcessIdentityKey{ event.processInfo.pid, event.processInfo.start_time }] = std::nullopt;
+		overlay.pidFallbackChanges[event.processInfo.pid] = std::nullopt;
+		return DatabaseResult::Ok();
 	}
-	std::optional<std::string> netscope::storage::PersistenceService::ResolveHostname(const flow::IPAddress& ip)
+
+	std::optional<std::string> PersistenceService::ResolveHostname(const flow::IPAddress& ip)
 	{
 		auto hostname = m_dnsCache.Lookup(ip);
 
@@ -512,21 +832,25 @@ namespace netscope::storage
 		return hostname;
 	}
 
-	void PersistenceService::AccumulateInterfaceBandwidth(const std::string& interfaceName, const flow::FlowSnapshot& snapshot, const flow::FlowStatistics& delta)
+	DatabaseResult PersistenceService::AccumulateInterfaceBandwidth(const std::string& interfaceName, const flow::FlowSnapshot& snapshot, const flow::FlowStatistics& delta)
 	{
 		if (delta.uploadBytes == 0 && delta.downloadBytes == 0)
 		{
-			return;
+			return DatabaseResult::Ok();
 		}
 
 		auto now = ToUnixMilliseconds(snapshot.lastSeen);
 		int64_t hourStart = (now / 3600000) * 3600000;
 
-		auto res = m_interfaceBandwidthRepository.AccumulateHourly(interfaceName, hourStart, delta.uploadBytes, delta.downloadBytes, delta.uploadPackets, delta.downloadPackets);
+		auto res = m_interfaceBandwidthRepository.AccumulateHourly(
+			interfaceName, hourStart,
+			delta.uploadBytes, delta.downloadBytes,
+			delta.uploadPackets, delta.downloadPackets);
 		if (!res)
 		{
 			LOG_WARN("Failed to accumulate interface bandwidth: {}", res.message);
 		}
+		return res;
 	}
 
 	std::optional<std::string> netscope::storage::PersistenceService::ResolveInterfaceName(const flow::FlowSnapshot& snapshot)

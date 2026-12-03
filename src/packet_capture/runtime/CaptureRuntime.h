@@ -10,7 +10,7 @@ namespace netscope
 	class CaptureRuntime : public IBpfTracker
 	{
 	public:
-		CaptureRuntime(EventQueue<NetworkEvent>& queue);
+		CaptureRuntime(BoundedEventQueue<NetworkEvent>& queue);
 
 		bool Initialize();
 		void Run();
@@ -20,8 +20,12 @@ namespace netscope
 		void TrackPid(uint32_t pid) const override;
 		void UntrackPid(uint32_t pid) const override;
 
+		uint64_t UserspaceDrops() const { return m_loader.UserspaceDrops(); }
+		uint64_t KernelRingbufDrops() const { return m_loader.KernelRingbufDrops(); }
+		bool IsCaptureDegraded() const { return m_loader.IsCaptureDegraded(); }
+
 	private:
-		EventQueue<NetworkEvent>& m_queue;
+		BoundedEventQueue<NetworkEvent>& m_queue;
 		BPFLoader m_loader;
 
 	};

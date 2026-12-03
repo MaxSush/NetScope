@@ -17,7 +17,8 @@ namespace netscope
 		KERNEL_ERROR,
 
 		CAPTURE_STOPPED,
-		UNKNOWN
+		UNKNOWN,
+		DAEMON_RESTARTED
 	};
 
 	inline constexpr const char* ToCloseReasonString(CloseReason reason)
@@ -44,6 +45,8 @@ namespace netscope
 			return "CAPTURE_STOPPED";
 		case CloseReason::UNKNOWN:
 			return "UNKNOWN";
+		case CloseReason::DAEMON_RESTARTED: 
+			return "DAEMON_RESTARTED";
 		default:
 			return "UNKNOWN";
 		}

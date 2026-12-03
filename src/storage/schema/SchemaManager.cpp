@@ -1,11 +1,16 @@
 #include "SchemaManager.h"
+
 #include <database/IDatabase.h>
+#include <database/Statement.h>
+
+#include <limits>
+#include <memory>
+#include <string>
 
 namespace netscope::storage
 {
-	DatabaseResult netscope::storage::SchemaManager::Initialize(IDatabase& db)
+	DatabaseResult SchemaManager::Initialize(IDatabase& db)
 	{
-		// Enable WAL mode + foreign keys
 		auto result = db.Execute("PRAGMA journal_mode = WAL;");
 		if (!result)
 		{
@@ -24,169 +29,374 @@ namespace netscope::storage
 			return result;
 		}
 
-		result = CreateTables(db);
+		uint16_t currentVersion = 0;
+		result = EnsureVersionTableBootstrap(db, currentVersion);
 		if (!result)
 		{
 			return result;
 		}
 
-		result = CreateIndexes(db);
-		if (!result)
+		if (currentVersion > CURRENT_DB_SCHEMA_VERSION)
 		{
-			return result;
+			return DatabaseResult::Failure(
+				DatabaseStatus::FAILED,
+				DatabaseError::STEP_FAILED,
+				"Unsupported database schema version: " + std::to_string(currentVersion));
 		}
 
-		result = SetSchemaVersion(db);
-		if (!result)
+		if (currentVersion < 1)
 		{
-			return result;
+			result = MigrateToV1(db);
+			if (!result)
+			{
+				return result;
+			}
+		}
+
+		if (currentVersion < 2)
+		{
+			result = MigrateToV2(db);
+			if (!result)
+			{
+				return result;
+			}
+		}
+
+		if (currentVersion < 3)
+		{
+			result = MigrateToV3(db);
+			if (!result)
+			{
+				return result;
+			}
 		}
 
 		return DatabaseResult::Ok();
 	}
 
-	DatabaseResult SchemaManager::CreateTables(IDatabase& db)
+	Expected<uint16_t, DatabaseResult> SchemaManager::GetCurrentVersion(IDatabase& db)
 	{
-		// ── schema_version ──
-		constexpr auto SchemaVersionSql = R"sql(
-			CREATE TABLE IF NOT EXISTS schema_version (
-                version     INTEGER PRIMARY KEY,
-                description TEXT NOT NULL,
-                applied_at  INTEGER NOT NULL
-            );
-		)sql";
-
-		auto result = db.Execute(SchemaVersionSql);
-		if (!result)
+		std::unique_ptr<Statement> stmt;
+		auto res = db.Prepare("SELECT COALESCE(MAX(version), 0) FROM schema_version;", stmt);
+		if (!res)
 		{
-			return result;
+			return res;
 		}
 
-		// ── app_state ──
+		auto step = stmt->Execute();
+		if (step != StepResult::ROW)
+		{
+			return DatabaseResult::Failure(
+				DatabaseStatus::FAILED,
+				DatabaseError::STEP_FAILED,
+				"Failed to read schema_version table");
+		}
+
+		uint32_t version = stmt->GetInt32(0);
+		stmt.reset();
+
+		if (version > std::numeric_limits<uint16_t>::max())
+		{
+			return DatabaseResult::Failure(
+				DatabaseStatus::FAILED,
+				DatabaseError::STEP_FAILED,
+				"schema_version out of uint16_t range");
+		}
+
+		return static_cast<uint16_t>(version);
+	}
+
+	DatabaseResult SchemaManager::EnsureVersionTableBootstrap(IDatabase& db, uint16_t& outVersion)
+	{
+		bool hasSchemaVersion = false;
+		bool hasOtherTables = false;
+
+		{
+			std::unique_ptr<Statement> stmt;
+			auto res = db.Prepare(
+				"SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%';",
+				stmt);
+			if (!res)
+			{
+				return res;
+			}
+
+			StepResult step = StepResult::DONE;
+			while ((step = stmt->Execute()) == StepResult::ROW)
+			{
+				std::string tableName = stmt->GetText(0);
+				if (tableName == "schema_version")
+				{
+					hasSchemaVersion = true;
+				}
+				else
+				{
+					hasOtherTables = true;
+				}
+			}
+			stmt.reset();
+
+			if (step == StepResult::ERROR)
+			{
+				return DatabaseResult::Failure(
+					DatabaseStatus::FAILED,
+					DatabaseError::STEP_FAILED,
+					"Failed to inspect sqlite_master tables");
+			}
+		}
+
+		if (!hasSchemaVersion)
+		{
+			if (hasOtherTables)
+			{
+				return DatabaseResult::Failure(
+					DatabaseStatus::FAILED,
+					DatabaseError::STEP_FAILED,
+					"Existing database missing schema_version table");
+			}
+
+			constexpr auto SchemaVersionSql = R"sql(
+				CREATE TABLE IF NOT EXISTS schema_version (
+					version     INTEGER PRIMARY KEY,
+					description TEXT NOT NULL,
+					applied_at  INTEGER NOT NULL
+				);
+			)sql";
+
+			auto res = db.Execute(SchemaVersionSql);
+			if (!res)
+			{
+				return res;
+			}
+
+			outVersion = 0;
+			return DatabaseResult::Ok();
+		}
+
+		auto ver = GetCurrentVersion(db);
+		if (!ver.HasValue())
+		{
+			return ver.Error();
+		}
+
+		if (ver.Value() == 0 && hasOtherTables)
+		{
+			return DatabaseResult::Failure(
+				DatabaseStatus::FAILED,
+				DatabaseError::STEP_FAILED,
+				"Corrupted database: empty schema_version with existing tables");
+		}
+
+		outVersion = ver.Value();
+		return DatabaseResult::Ok();
+	}
+
+	DatabaseResult SchemaManager::MigrateToV1(IDatabase& db)
+	{
+		auto res = db.BeginTransaction();
+		if (!res)
+		{
+			return res;
+		}
+
+		auto fail = [&db](const DatabaseResult& err)
+			{
+				db.Rollback();
+				return err;
+			};
+
 		constexpr auto AppStateSql = R"sql(
-            CREATE TABLE IF NOT EXISTS app_state (
-                key   TEXT PRIMARY KEY,
-                value TEXT NOT NULL
-            );
-        )sql";
+			CREATE TABLE IF NOT EXISTS app_state (
+				key   TEXT PRIMARY KEY,
+				value TEXT NOT NULL
+			);
+		)sql";
+		if (!(res = db.Execute(AppStateSql))) return fail(res);
 
-		result = db.Execute(AppStateSql);
-		if (!result)
-		{
-			return result;
-		}
-
-		// ── processes ──
 		constexpr auto ProcessesSql = R"sql(
 			CREATE TABLE IF NOT EXISTS processes (
-                process_id  INTEGER PRIMARY KEY AUTOINCREMENT,
-                pid         INTEGER NOT NULL,
-                start_time  INTEGER NOT NULL,
-                end_time    INTEGER,
-                name        TEXT NOT NULL,
-                exe_path    TEXT NOT NULL DEFAULT '',
+				process_id  INTEGER PRIMARY KEY AUTOINCREMENT,
+				pid         INTEGER NOT NULL,
+				start_time  INTEGER NOT NULL,
+				end_time    INTEGER,
+				name        TEXT NOT NULL,
+				exe_path    TEXT NOT NULL DEFAULT '',
 
-                UNIQUE(pid, start_time)
-            );
+				UNIQUE(pid, start_time)
+			);
 		)sql";
+		if (!(res = db.Execute(ProcessesSql))) return fail(res);
 
-		result = db.Execute(ProcessesSql);
-		if (!result)
-		{
-			return result;
-		}
+		constexpr auto FlowsV1Sql = R"sql(
+			CREATE TABLE IF NOT EXISTS flows (
+				flow_id          INTEGER PRIMARY KEY AUTOINCREMENT,
+				process_id       INTEGER NOT NULL,
 
-		// ── flows (with CHECK constraints as enums) ──
-		constexpr auto FlowsSql = R"sql(
-            CREATE TABLE IF NOT EXISTS flows (
-                flow_id          INTEGER PRIMARY KEY AUTOINCREMENT,
-                process_id       INTEGER NOT NULL,
+				protocol         INTEGER NOT NULL
+					CHECK(protocol IN (6, 17)),
 
-                protocol         INTEGER NOT NULL
-                    CHECK(protocol IN (6, 17)),
+				local_address    TEXT NOT NULL,
+				local_port       INTEGER NOT NULL,
+				remote_address   TEXT NOT NULL,
+				remote_port      INTEGER NOT NULL,
 
-				interface_name	 TEXT DEFAULT NULL,
+				upload_bytes     INTEGER NOT NULL DEFAULT 0,
+				download_bytes   INTEGER NOT NULL DEFAULT 0,
+				upload_packets   INTEGER NOT NULL DEFAULT 0,
+				download_packets INTEGER NOT NULL DEFAULT 0,
 
-                local_address    TEXT NOT NULL,
-                local_port       INTEGER NOT NULL,
-                remote_address   TEXT NOT NULL,
-                remote_port      INTEGER NOT NULL,
-				
-				remote_hostname  TEXT,
+				first_seen       INTEGER NOT NULL,
+				last_seen        INTEGER NOT NULL,
 
-                upload_bytes     INTEGER NOT NULL DEFAULT 0,
-                download_bytes   INTEGER NOT NULL DEFAULT 0,
-                upload_packets   INTEGER NOT NULL DEFAULT 0,
-                download_packets INTEGER NOT NULL DEFAULT 0,
+				state            TEXT NOT NULL DEFAULT 'ACTIVE'
+					CHECK(state IN ('ACTIVE', 'IDLE', 'CLOSED')),
 
-                first_seen       INTEGER NOT NULL,
-                last_seen        INTEGER NOT NULL,
+				close_reason     TEXT NOT NULL DEFAULT 'NOT_CLOSED'
+					CHECK(close_reason IN (
+						'NOT_CLOSED', 'TCP_FIN', 'TCP_RESET',
+						'CONNECTION_REFUSED', 'TCP_TIMEOUT',
+						'PROCESS_EXITED', 'IDLE_TIMEOUT',
+						'KERNEL_ERROR', 'CAPTURE_STOPPED', 'UNKNOWN'
+					)),
 
-                state            TEXT NOT NULL DEFAULT 'ACTIVE'
-                    CHECK(state IN ('ACTIVE', 'IDLE', 'CLOSED')),
-
-                close_reason     TEXT NOT NULL DEFAULT 'NOT_CLOSED'
-                    CHECK(close_reason IN (
-                        'NOT_CLOSED', 'TCP_FIN', 'TCP_RESET',
-                        'CONNECTION_REFUSED', 'TCP_TIMEOUT',
-                        'PROCESS_EXITED', 'IDLE_TIMEOUT',
-                        'KERNEL_ERROR', 'CAPTURE_STOPPED', 'UNKNOWN'
-                    )),
-
-                FOREIGN KEY(process_id) REFERENCES processes(process_id),
-                UNIQUE(process_id, protocol, local_address, local_port,
-                       remote_address, remote_port)
-            );
+				FOREIGN KEY(process_id) REFERENCES processes(process_id),
+				UNIQUE(process_id, protocol, local_address, local_port,
+				       remote_address, remote_port)
+			);
 		)sql";
+		if (!(res = db.Execute(FlowsV1Sql))) return fail(res);
 
-		result = db.Execute(FlowsSql);
-		if (!result)
-		{
-			return result;
-		}
-
-		// ── bandwidth_hourly ──
 		constexpr auto BandwidthHourlySql = R"sql(
-            CREATE TABLE IF NOT EXISTS bandwidth_hourly (
-                id              INTEGER PRIMARY KEY AUTOINCREMENT,
-                process_id      INTEGER NOT NULL,
-                hour_timestamp  INTEGER NOT NULL,
+			CREATE TABLE IF NOT EXISTS bandwidth_hourly (
+				id              INTEGER PRIMARY KEY AUTOINCREMENT,
+				process_id      INTEGER NOT NULL,
+				hour_timestamp  INTEGER NOT NULL,
 
-                upload_bytes    INTEGER NOT NULL DEFAULT 0,
-                download_bytes  INTEGER NOT NULL DEFAULT 0,
-                flow_count      INTEGER NOT NULL DEFAULT 0,
+				upload_bytes    INTEGER NOT NULL DEFAULT 0,
+				download_bytes  INTEGER NOT NULL DEFAULT 0,
+				flow_count      INTEGER NOT NULL DEFAULT 0,
 
-                FOREIGN KEY(process_id) REFERENCES processes(process_id),
-                UNIQUE(process_id, hour_timestamp)
-            );
-        )sql";
+				FOREIGN KEY(process_id) REFERENCES processes(process_id),
+				UNIQUE(process_id, hour_timestamp)
+			);
+		)sql";
+		if (!(res = db.Execute(BandwidthHourlySql))) return fail(res);
 
-		result = db.Execute(BandwidthHourlySql);
-		if (!result) 
+		constexpr auto BandwidthDailySql = R"sql(
+			CREATE TABLE IF NOT EXISTS bandwidth_daily (
+				id              INTEGER PRIMARY KEY AUTOINCREMENT,
+				process_id      INTEGER NOT NULL,
+				day_timestamp   INTEGER NOT NULL,
+
+				upload_bytes    INTEGER NOT NULL DEFAULT 0,
+				download_bytes  INTEGER NOT NULL DEFAULT 0,
+				flow_count      INTEGER NOT NULL DEFAULT 0,
+
+				FOREIGN KEY(process_id) REFERENCES processes(process_id),
+				UNIQUE(process_id, day_timestamp)
+			);
+		)sql";
+		if (!(res = db.Execute(BandwidthDailySql))) return fail(res);
+
+		constexpr auto IndexesV1Sql = R"sql(
+			CREATE INDEX IF NOT EXISTS idx_processes_pid
+				ON processes(pid);
+
+			CREATE INDEX IF NOT EXISTS idx_flows_active
+				ON flows(state) WHERE state != 'CLOSED';
+
+			CREATE INDEX IF NOT EXISTS idx_flows_process_id
+				ON flows(process_id);
+
+			CREATE INDEX IF NOT EXISTS idx_flows_last_seen
+				ON flows(last_seen);
+
+			CREATE INDEX IF NOT EXISTS idx_flows_closed_time
+				ON flows(last_seen) WHERE state = 'CLOSED';
+
+			CREATE INDEX IF NOT EXISTS idx_bandwidth_hourly_time
+				ON bandwidth_hourly(hour_timestamp);
+
+			CREATE INDEX IF NOT EXISTS idx_bandwidth_daily_time
+				ON bandwidth_daily(day_timestamp);
+		)sql";
+		if (!(res = db.Execute(IndexesV1Sql))) return fail(res);
+
+		constexpr auto InsertV1Sql = R"sql(
+			INSERT OR IGNORE INTO schema_version (version, description, applied_at)
+			VALUES (1, 'Initial schema with process_id FK, CHECK constraints, bandwidth tables', strftime('%s','now') * 1000);
+		)sql";
+		if (!(res = db.Execute(InsertV1Sql))) return fail(res);
+
+		res = db.Commit();
+		if (!res) return fail(res);
+		return DatabaseResult::Ok();
+	}
+
+	DatabaseResult SchemaManager::MigrateToV2(IDatabase& db)
+	{
+		auto res = db.BeginTransaction();
+		if (!res)
 		{
-			return result;
+			return res;
 		}
 
-		// ── bandwidth_daily ──
-		constexpr auto BandwidthDailySql = R"sql(
-            CREATE TABLE IF NOT EXISTS bandwidth_daily (
-                id              INTEGER PRIMARY KEY AUTOINCREMENT,
-                process_id      INTEGER NOT NULL,
-                day_timestamp   INTEGER NOT NULL,
+		auto fail = [&db](const DatabaseResult& err)
+			{
+				db.Rollback();
+				return err;
+			};
 
-                upload_bytes    INTEGER NOT NULL DEFAULT 0,
-                download_bytes  INTEGER NOT NULL DEFAULT 0,
-                flow_count      INTEGER NOT NULL DEFAULT 0,
+		bool hasInterfaceName = false;
+		bool hasRemoteHostname = false;
 
-                FOREIGN KEY(process_id) REFERENCES processes(process_id),
-                UNIQUE(process_id, day_timestamp)
-            );
-        )sql";
+		{
+			std::unique_ptr<Statement> stmt;
+			if (!(res = db.Prepare("PRAGMA table_info(flows);", stmt)))
+			{
+				return fail(res);
+			}
 
-		result = db.Execute(BandwidthDailySql);
-		if (!result) return result;
+			StepResult step = StepResult::DONE;
+			while ((step = stmt->Execute()) == StepResult::ROW)
+			{
+				std::string colName = stmt->GetText(1);
+				if (colName == "interface_name")
+				{
+					hasInterfaceName = true;
+				}
+				else if (colName == "remote_hostname")
+				{
+					hasRemoteHostname = true;
+				}
+			}
+			stmt.reset();
 
-		// ── bandwidth_interface_hourly ──
+			if (step == StepResult::ERROR)
+			{
+				return fail(DatabaseResult::Failure(
+					DatabaseStatus::FAILED,
+					DatabaseError::STEP_FAILED,
+					"Failed inspecting flows columns for v2 migration"));
+			}
+		}
+
+		if (!hasInterfaceName)
+		{
+			if (!(res = db.Execute("ALTER TABLE flows ADD COLUMN interface_name TEXT DEFAULT NULL;")))
+			{
+				return fail(res);
+			}
+		}
+
+		if (!hasRemoteHostname)
+		{
+			if (!(res = db.Execute("ALTER TABLE flows ADD COLUMN remote_hostname TEXT;")))
+			{
+				return fail(res);
+			}
+		}
+
 		constexpr auto BwIfaceHourlySql = R"sql(
 			CREATE TABLE IF NOT EXISTS bandwidth_interface_hourly (
 				id              INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -199,11 +409,8 @@ namespace netscope::storage
 				UNIQUE(interface_name, hour_timestamp)
 			);
 		)sql";
+		if (!(res = db.Execute(BwIfaceHourlySql))) return fail(res);
 
-		result = db.Execute(BwIfaceHourlySql);
-		if (!result) return result;
-		
-		// ── bandwidth_interface_daily ──
 		constexpr auto BwIfaceDailySql = R"sql(
 			CREATE TABLE IF NOT EXISTS bandwidth_interface_daily (
 				id              INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -216,62 +423,132 @@ namespace netscope::storage
 				UNIQUE(interface_name, day_timestamp)
 			);
 		)sql";
+		if (!(res = db.Execute(BwIfaceDailySql))) return fail(res);
 
-		result = db.Execute(BwIfaceDailySql);
-		if (!result) return result;
-
-		return DatabaseResult::Ok();
-	}
-
-	DatabaseResult SchemaManager::CreateIndexes(IDatabase& db)
-	{
-		constexpr auto IndexesSql = R"sql(
-			CREATE INDEX IF NOT EXISTS idx_processes_pid
-                ON processes(pid);
-
-            CREATE INDEX IF NOT EXISTS idx_flows_active
-                ON flows(state) WHERE state != 'CLOSED';
-
-            CREATE INDEX IF NOT EXISTS idx_flows_process_id
-                ON flows(process_id);
-
-            CREATE INDEX IF NOT EXISTS idx_flows_last_seen
-                ON flows(last_seen);
-
-            CREATE INDEX IF NOT EXISTS idx_flows_closed_time
-                ON flows(last_seen) WHERE state = 'CLOSED';
-
-            CREATE INDEX IF NOT EXISTS idx_bandwidth_hourly_time
-                ON bandwidth_hourly(hour_timestamp);
-
-            CREATE INDEX IF NOT EXISTS idx_bandwidth_daily_time
-                ON bandwidth_daily(day_timestamp);
-
+		constexpr auto BwIfaceIndexesSql = R"sql(
 			CREATE INDEX IF NOT EXISTS idx_bw_iface_hourly_time
 				ON bandwidth_interface_hourly(hour_timestamp);
 
 			CREATE INDEX IF NOT EXISTS idx_bw_iface_daily_time
 				ON bandwidth_interface_daily(day_timestamp);
 		)sql";
-
-		return db.Execute(IndexesSql);
-	}
-
-	DatabaseResult SchemaManager::SetSchemaVersion(IDatabase& db)
-	{
-		constexpr auto InsertSql = R"sql(
-            INSERT OR IGNORE INTO schema_version (version, description, applied_at)
-            VALUES (1, 'Initial schema with process_id FK, CHECK constraints, bandwidth tables', strftime('%s','now') * 1000);
-        )sql";
-		auto result = db.Execute(InsertSql);
+		if (!(res = db.Execute(BwIfaceIndexesSql))) return fail(res);
 
 		constexpr auto InsertV2Sql = R"sql(
 			INSERT OR IGNORE INTO schema_version (version, description, applied_at)
 			VALUES (2, 'Interface monitoring: interface_name on flows, bandwidth_interface tables',
 					strftime('%s','now') * 1000);
 		)sql";
-		result = db.Execute(InsertV2Sql);
+		if (!(res = db.Execute(InsertV2Sql))) return fail(res);
 
-		return result;
+		res = db.Commit();
+		if (!res) return fail(res);
+		return DatabaseResult::Ok();
+	}
+
+	DatabaseResult SchemaManager::MigrateToV3(IDatabase& db)
+	{
+		auto res = db.BeginTransaction();
+		if (!res)
+		{
+			return res;
+		}
+
+		auto fail = [&db](const DatabaseResult& err)
+			{
+				db.Rollback();
+				return err;
+			};
+
+		constexpr auto FlowsV3NewSql = R"sql(
+			CREATE TABLE flows_new (
+				flow_id          INTEGER PRIMARY KEY AUTOINCREMENT,
+				process_id       INTEGER NOT NULL,
+
+				protocol         INTEGER NOT NULL
+					CHECK(protocol IN (6, 17)),
+
+				interface_name   TEXT DEFAULT NULL,
+
+				local_address    TEXT NOT NULL,
+				local_port       INTEGER NOT NULL,
+				remote_address   TEXT NOT NULL,
+				remote_port      INTEGER NOT NULL,
+
+				remote_hostname  TEXT,
+
+				upload_bytes     INTEGER NOT NULL DEFAULT 0,
+				download_bytes   INTEGER NOT NULL DEFAULT 0,
+				upload_packets   INTEGER NOT NULL DEFAULT 0,
+				download_packets INTEGER NOT NULL DEFAULT 0,
+
+				first_seen       INTEGER NOT NULL,
+				last_seen        INTEGER NOT NULL,
+
+				state            TEXT NOT NULL DEFAULT 'ACTIVE'
+					CHECK(state IN ('ACTIVE', 'IDLE', 'CLOSED')),
+
+				close_reason     TEXT NOT NULL DEFAULT 'NOT_CLOSED'
+					CHECK(close_reason IN (
+						'NOT_CLOSED', 'TCP_FIN', 'TCP_RESET',
+						'CONNECTION_REFUSED', 'TCP_TIMEOUT',
+						'PROCESS_EXITED', 'IDLE_TIMEOUT',
+						'KERNEL_ERROR', 'CAPTURE_STOPPED', 'UNKNOWN',
+						'DAEMON_RESTARTED'
+					)),
+
+				FOREIGN KEY(process_id) REFERENCES processes(process_id),
+				UNIQUE(process_id, protocol, local_address, local_port,
+				       remote_address, remote_port)
+			);
+		)sql";
+		if (!(res = db.Execute(FlowsV3NewSql))) return fail(res);
+
+		constexpr auto CopyFlowsSql = R"sql(
+			INSERT INTO flows_new (
+				flow_id, process_id, protocol, interface_name,
+				local_address, local_port, remote_address, remote_port,
+				remote_hostname, upload_bytes, download_bytes,
+				upload_packets, download_packets, first_seen, last_seen,
+				state, close_reason
+			)
+			SELECT
+				flow_id, process_id, protocol, interface_name,
+				local_address, local_port, remote_address, remote_port,
+				remote_hostname, upload_bytes, download_bytes,
+				upload_packets, download_packets, first_seen, last_seen,
+				state, close_reason
+			FROM flows;
+		)sql";
+		if (!(res = db.Execute(CopyFlowsSql))) return fail(res);
+
+		if (!(res = db.Execute("DROP TABLE flows;"))) return fail(res);
+		if (!(res = db.Execute("ALTER TABLE flows_new RENAME TO flows;"))) return fail(res);
+
+		constexpr auto FlowIndexesSql = R"sql(
+			CREATE INDEX IF NOT EXISTS idx_flows_active
+				ON flows(state) WHERE state != 'CLOSED';
+
+			CREATE INDEX IF NOT EXISTS idx_flows_process_id
+				ON flows(process_id);
+
+			CREATE INDEX IF NOT EXISTS idx_flows_last_seen
+				ON flows(last_seen);
+
+			CREATE INDEX IF NOT EXISTS idx_flows_closed_time
+				ON flows(last_seen) WHERE state = 'CLOSED';
+		)sql";
+		if (!(res = db.Execute(FlowIndexesSql))) return fail(res);
+
+		constexpr auto InsertV3Sql = R"sql(
+			INSERT OR IGNORE INTO schema_version (version, description, applied_at)
+			VALUES (3, 'Add DAEMON_RESTARTED close_reason and explicit migration ordering',
+					strftime('%s','now') * 1000);
+		)sql";
+		if (!(res = db.Execute(InsertV3Sql))) return fail(res);
+
+		res = db.Commit();
+		if (!res) return fail(res);
+		return DatabaseResult::Ok();
 	}
 }

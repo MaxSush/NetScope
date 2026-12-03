@@ -1,0 +1,38 @@
+[Unit]
+Description=NetScope Network Monitor Daemon
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/netscoped --config /etc/netscope/netscope.toml
+
+# Static user (NOT DynamicUser — ephemeral groups break persistent membership)
+User=netscope
+Group=netscope
+
+# Ensure SQLite DB, WAL/SHM, and UDS are created group-accessible (0660 / 0770)
+UMask=0007
+
+# Restart policy
+Restart=on-failure
+RestartSec=3
+# WatchdogSec intentionally omitted until sd_notify is implemented
+
+# Capabilities (minimum privilege — no root)
+CapabilityBoundingSet=CAP_BPF CAP_NET_ADMIN CAP_PERFMON CAP_SYS_RESOURCE
+AmbientCapabilities=CAP_BPF CAP_NET_ADMIN CAP_PERFMON CAP_SYS_RESOURCE
+
+# File system isolation
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+
+# Directories (systemd creates these automatically)
+StateDirectory=netscope
+StateDirectoryMode=0770
+RuntimeDirectory=netscope
+RuntimeDirectoryMode=0770
+
+[Install]
+WantedBy=multi-user.target

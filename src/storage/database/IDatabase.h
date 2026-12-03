@@ -22,5 +22,6 @@ namespace netscope::storage
 		virtual DatabaseResult BeginTransaction() = 0;
 		virtual DatabaseResult Commit() = 0;
 		virtual DatabaseResult Rollback() = 0;
+		virtual DatabaseResult CheckpointWal() = 0;
 	};
 }

@@ -1,6 +1,7 @@
 #include "FlowManager.h"
 
 #include <pipeline/LifecycleContext.h>
+#include <iterator>
 #include <stdexcept>
 
 namespace netscope::flow
@@ -40,6 +41,15 @@ namespace netscope::flow
 	void FlowManager::Process(processing::LifecycleContext& context)
 	{
 		m_Table.UpdateFlowLifeCycle(context);
+	}
+
+	void FlowManager::OnShutdown(processing::LifecycleContext& context)
+	{
+		auto closed = m_Table.CloseAllActive(CloseReason::CAPTURE_STOPPED);
+		context.flowChanges.insert(
+			context.flowChanges.end(),
+			std::make_move_iterator(closed.begin()),
+			std::make_move_iterator(closed.end()));
 	}
 
 	void FlowManager::CleanUpExpired(Steady_TimePoint now)

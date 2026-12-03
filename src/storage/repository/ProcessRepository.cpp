@@ -1,4 +1,6 @@
 #include "ProcessRepository.h"
+#include "ProcessRepository.h"
+#include "ProcessRepository.h"
 #include <memory>
 #include <database/Statement.h>
 #include <fmt/core.h>
@@ -172,6 +174,83 @@ namespace netscope::storage
 			DatabaseStatus::FAILED, DatabaseError::STEP_FAILED,
 			"Failed to get process_id"
 		);
+	}
+
+	Expected<std::vector<OpenProcessRecord>, DatabaseResult> ProcessRepository::GetOpenProcesses()
+	{
+		constexpr auto Sql = R"sql(
+			SELECT process_id, pid, start_time, name, exe_path
+			FROM processes
+			WHERE end_time IS NULL;
+		)sql";
+
+		std::unique_ptr<Statement> statement;
+		auto result = m_db.Prepare(Sql, statement);
+		if (!result)
+		{
+			return result;
+		}
+
+		std::vector<OpenProcessRecord> records;
+		StepResult step = StepResult::DONE;
+		while ((step = statement->Execute()) == StepResult::ROW)
+		{
+			OpenProcessRecord rec{};
+			rec.processId = static_cast<int64_t>(statement->GetInt64(0));
+			rec.info.pid = statement->GetInt32(1);
+			rec.info.start_time = statement->GetInt64(2);
+			rec.info.name = statement->GetText(3);
+			rec.info.exe_path = statement->GetText(4);
+			records.push_back(std::move(rec));
+		}
+
+		if (step == StepResult::ERROR)
+		{
+			return DatabaseResult::Failure(
+				DatabaseStatus::FAILED,
+				DatabaseError::STEP_FAILED,
+				"ProcessRepository::GetOpenProcesses -> Sql Step execution Failed.");
+		}
+
+		return records;
+	}
+
+	DatabaseResult ProcessRepository::CloseProcessById(int64_t processId, int64_t endTimeMs)
+	{
+		constexpr auto Sql = R"sql(
+			UPDATE processes
+			SET end_time = ?
+			WHERE process_id = ? AND end_time IS NULL;
+		)sql";
+
+		std::unique_ptr<Statement> statement;
+		auto result = m_db.Prepare(Sql, statement);
+		if (!result)
+		{
+			return result;
+		}
+
+		result = statement->Bind(1, endTimeMs);
+		if (!result)
+		{
+			return result;
+		}
+
+		result = statement->Bind(2, processId);
+		if (!result)
+		{
+			return result;
+		}
+
+		if (statement->Execute() != StepResult::DONE)
+		{
+			return DatabaseResult::Failure(
+				DatabaseStatus::FAILED,
+				DatabaseError::EXECUTE_FAILED,
+				"ProcessRepository::CloseProcessById -> Sql Step execution Failed.");
+		}
+
+		return DatabaseResult::Ok();
 	}
 
 }

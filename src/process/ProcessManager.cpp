@@ -4,6 +4,7 @@
 #include <fstream>
 #include <algorithm>
 #include <mutex>
+#include <sstream>
 #include <utility>
 #include <unistd.h>
 
@@ -49,13 +50,14 @@ namespace netscope::process
 				continue;
 			}
 
-			auto process = ReadProcess(pid);
+			auto liveStartTime = ReadProcessStartTime(pid);
 
-			if (!process || process->start_time != cached.process.start_time)
+			if (!liveStartTime || *liveStartTime != cached.process.start_time)
 			{
 				cached.state = ProcessState::TERMINATED;
 				cached.lastAccess = context.now;
 				cached.process.end_time = ToUnixMilliseconds(System_Clock::now());
+				m_tracker.UntrackPid(pid);
 
 				context.exitedProcess.push_back(ProcessResult{ std::ref(cached.process), ProcessChange::EXITED });
 			}
@@ -96,7 +98,7 @@ namespace netscope::process
 			}
 
 			uint32_t pid = static_cast<uint32_t>(std::stoul(name));
-			auto proc = ReadProcess(pid);
+			auto proc = ReadProcessInfo(pid);
 			if (proc)
 			{
 				processes.push_back(*proc);
@@ -114,15 +116,41 @@ namespace netscope::process
 		auto it = m_cache.find(pid);
 		if (it != m_cache.end())
 		{
-			it->second.lastAccess = now;
-			if (it->second.state == ProcessState::IGNORED)
+			if (it->second.state == ProcessState::TERMINATED)
 			{
-				return ProcessResult{ std::ref(it->second.process), ProcessChange::IGNORED };
+				// PID may have been reused before cache eviction: discard stale terminated entry
+				m_cache.erase(it);
+				it = m_cache.end();	
 			}
-			return ProcessResult { std::ref(it->second.process), ProcessChange::EXISTING };
+			else
+			{
+				if ((now - it->second.lastVerified) >= Seconds(1))
+				{
+					auto liveStart = ReadProcessStartTime(pid);
+					if (!liveStart || *liveStart != it->second.process.start_time)
+					{
+						m_cache.erase(it);
+						it = m_cache.end();
+					}
+					else
+					{
+						it->second.lastVerified = now;
+					}
+				}
+
+				if (it != m_cache.end())
+				{
+					it->second.lastAccess = now;
+					if (it->second.state == ProcessState::IGNORED)
+					{
+						return ProcessResult{ std::ref(it->second.process), ProcessChange::IGNORED };
+					}
+					return ProcessResult{ std::ref(it->second.process), ProcessChange::EXISTING };
+				}
+			}
 		}
 
-		auto process = ReadProcess(pid);
+		auto process = ReadProcessInfo(pid);
 		if (!process)
 		{
 			return std::nullopt;
@@ -135,6 +163,7 @@ namespace netscope::process
 				{
 					*process,
 					ProcessState::IGNORED,
+					now,
 					now
 				}
 			);
@@ -146,6 +175,7 @@ namespace netscope::process
 			{
 				*process,
 				ProcessState::RUNNING,
+				now,
 				now
 			}
 		);
@@ -154,70 +184,118 @@ namespace netscope::process
 		return ProcessResult{ std::ref(res.first->second.process), ProcessChange::STARTED };
 	}
 
-	bool ProcessManager::IsPidDirectory(const std::string& name) const
+	void ProcessManager::SeedRecoveredProcesses(const std::vector<ProcessInfo>& recovered)
+	{
+		std::lock_guard lock(m_mutex);
+		const auto now = Steady_Clock::now();
+		const auto& ignored = Config::Get().ignoredProcesses;
+
+		for (const auto& proc : recovered)
+		{
+			if (m_cache.find(proc.pid) != m_cache.end())
+			{
+				continue;
+			}
+
+			if (ignored.count(proc.name))
+			{
+				m_cache.emplace(proc.pid, CachedProcess{ proc, ProcessState::IGNORED, now, now });
+			}
+			else
+			{
+				m_cache.emplace(proc.pid, CachedProcess{ proc, ProcessState::RUNNING, now, now });
+				m_tracker.TrackPid(proc.pid);
+			}
+		}
+	}
+
+	bool ProcessManager::IsPidDirectory(const std::string& name)
 	{
 		return !name.empty() && std::all_of(name.begin(), name.end(), ::isdigit);
 	}
 
-	std::optional<ProcessInfo> ProcessManager::ReadProcess(const uint32_t pid) const
+	std::optional<uint64_t> ProcessManager::ReadProcessStartTime(uint32_t pid)
 	{
-		std::string proc_path = "/proc/" + std::to_string(pid);
-		if (!fs::exists(proc_path))
+		std::ifstream statFile("/proc/" + std::to_string(pid) + "/stat");
+		if (!statFile)
 		{
 			return std::nullopt;
 		}
 
-		ProcessInfo info{};
-		info.pid = pid;
-
-		// Read process name
+		std::string line;
+		if (!std::getline(statFile, line))
 		{
-			std::ifstream comm_file(proc_path + "/comm");
-			if (comm_file)
-			{
-				std::getline(comm_file, info.name);
-			}
-		}
-		
-		// Read process start time
-		{
-			std::ifstream stat_file(proc_path + "/stat");
-			if (stat_file)
-			{
-				std::string line;
-				std::getline(stat_file, line);
-				auto pos = line.rfind(')');
-				std::istringstream iss(line.substr(pos + 2));
-
-				std::string temp;
-				for (int i = 0;i < 19; ++i)
-				{
-					iss >> temp;
-				}
-				uint64_t raw_ticks;
-				iss >> raw_ticks;
-
-				uint64_t boot_time = GetBootTimeSeconds();
-				long ticks_per_sec = sysconf(_SC_CLK_TCK);
-
-				info.start_time = (boot_time + (raw_ticks / ticks_per_sec)) * 1000;
-			}
+			return std::nullopt;
 		}
 
-		// Read executable path
-		{
-			std::error_code ec;
-			auto exe_path = fs::read_symlink(proc_path + "/exe", ec);
-			if (!ec)
-			{
-				info.exe_path = exe_path.string();
-			}
+		auto pos = line.rfind(')');
+		if (pos == std::string::npos || pos + 2 >= line.size())
+ 		{
+			return std::nullopt;
 		}
 
-		return info;
+		std::istringstream iss(line.substr(pos + 2));
+		std::string temp;
+		for (int i = 0; i < 19; ++i)
+		{
+			if (!(iss >> temp))
+			{
+				return std::nullopt;
+ 			}
+ 		}
+
+		uint64_t rawTicks = 0;
+		if (!(iss >> rawTicks))
+		{
+			return std::nullopt;
+		}
+
+		long ticksPerSec = sysconf(_SC_CLK_TCK);
+		uint64_t bootTime = GetBootTimeSeconds();
+		if (ticksPerSec <= 0 || bootTime == 0)
+		{
+			return std::nullopt;
+		}
+
+		// Epoch milliseconds without 1-second truncation
+		return bootTime * 1000ULL + (rawTicks * 1000ULL) / static_cast<uint64_t>(ticksPerSec);
 	}
 
-	void netscope::process::ProcessManager::MarkTerminated(uint32_t pid, processing::ProcessingContext& context)
+	std::optional<ProcessInfo> ProcessManager::ReadProcessInfo(uint32_t pid)
+	{
+		// Read start_time first so short-lived exiting processes fail cleanly
+		auto startTime = ReadProcessStartTime(pid);
+		if (!startTime)
+		{
+			return std::nullopt;
+		}
+
+		std::string procPath = "/proc/" + std::to_string(pid);
+		ProcessInfo info{};
+		info.pid = pid;
+		info.start_time = *startTime;
+
+		{
+			std::ifstream commFile(procPath + "/comm");
+			if (!commFile || !std::getline(commFile, info.name))
+			{
+				return std::nullopt;
+			}
+		}
+
+		{
+			std::error_code ec;
+			auto exePath = fs::read_symlink(procPath + "/exe", ec);
+			if (!ec)
+			{
+				info.exe_path = exePath.string();
+			}
+		}
+
+ 		return info;
+	}
+
+	void ProcessManager::MarkTerminated(uint32_t pid, processing::ProcessingContext& context)
 	{
 		std::lock_guard lock(m_mutex);
 
@@ -235,25 +313,34 @@ namespace netscope::process
 		it->second.state = ProcessState::TERMINATED;
 		it->second.lastAccess = Steady_Clock::now();
 		it->second.process.end_time = ToUnixMilliseconds(System_Clock::now());
+		m_tracker.UntrackPid(pid);
 
 		context.process = ProcessResult{ std::ref(it->second.process), ProcessChange::EXITED };
 	}
 
-	uint64_t ProcessManager::GetBootTimeSeconds() const
+	uint64_t ProcessManager::GetBootTimeSeconds()
 	{
-		std::ifstream stat("/proc/stat");
-		std::string line;
-		while (std::getline(stat, line))
-		{
-			if (line.substr(0, 5) == "btime")
+		static std::once_flag once;
+		static uint64_t cachedBtime = 0;
+		std::call_once(once, []()
 			{
-				uint64_t btime;
-				std::istringstream(line.substr(6)) >> btime;
-				return btime;
-			}
-		}
-		return 0;
+				std::ifstream stat("/proc/stat");
+				std::string line;
+				while (std::getline(stat, line))
+				{
+					if (line.rfind("btime ", 0) == 0)
+					{
+						uint64_t btime = 0;
+						std::istringstream iss(line.substr(6));
+						if (iss >> btime)
+						{
+							cachedBtime = btime;
+						}
+						break;
+					}
+				}
+			});
+		return cachedBtime;
 	}
-
 }
 

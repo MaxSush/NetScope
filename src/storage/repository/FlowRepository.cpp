@@ -1,4 +1,5 @@
 #include "FlowRepository.h"
+#include "FlowRepository.h"
 
 namespace netscope::storage
 {
@@ -146,4 +147,36 @@ namespace netscope::storage
         }
 		return DatabaseResult::Ok();
 	}
+
+    DatabaseResult FlowRepository::CloseStaleFlows(CloseReason reason)
+    {
+        constexpr auto Sql = R"sql(
+			UPDATE flows
+			SET state = 'CLOSED', close_reason = ?
+			WHERE state IN ('ACTIVE', 'IDLE');
+		)sql";
+
+        std::unique_ptr<Statement> statement;
+        auto result = m_db.Prepare(Sql, statement);
+        if (!result)
+        {
+            return result;
+        }
+
+        result = statement->Bind(1, ToCloseReasonString(reason));
+        if (!result)
+        {
+            return result;
+        }
+
+        if (statement->Execute() != StepResult::DONE)
+        {
+            return DatabaseResult::Failure(
+                DatabaseStatus::FAILED,
+                DatabaseError::EXECUTE_FAILED,
+                "FlowRepository::CloseStaleFlows -> Sql Step execution Failed.");
+        }
+
+        return DatabaseResult::Ok();
+    }
 }

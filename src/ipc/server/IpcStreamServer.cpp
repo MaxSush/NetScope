@@ -7,13 +7,17 @@
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <sys/epoll.h>
+#include <sys/eventfd.h>
 #include <unistd.h>
 #include <fcntl.h>
+#include <grp.h>
 #include <sys/stat.h>
 #include <cerrno>
+#include <cstdlib>
 #include <cstring>
 #include <chrono>
 #include <filesystem>
+#include <vector>
 
 namespace netscope::ipc
 {
@@ -36,11 +40,25 @@ namespace netscope::ipc
 	{
 		m_currentSeq.store(event.seq, std::memory_order_release);
 
-		if (!m_eventQueue.TryPush(event))
+		auto pushRes = m_eventQueue.TryPush(event);
+		if (pushRes == QueuePushResult::SHUTDOWN)
+		{
+			return;
+		}
+
+		m_currentSeq.store(event.seq, std::memory_order_release);
+
+		if (pushRes == QueuePushResult::FULL)
 		{
 			if (!m_overflowFlag.exchange(true, std::memory_order_acq_rel))
 			{
 				LOG_WARN("IPC event queue overflow started at seq={}", event.seq);
+			}
+			if (m_wakeupFd != -1)
+			{
+				uint64_t one = 1;
+				ssize_t r = write(m_wakeupFd, &one, sizeof(one));
+				(void)r;
 			}
 		}
 	}
@@ -82,6 +100,14 @@ namespace netscope::ipc
 					while (read(m_shutdownPipe[0], buf, sizeof(buf)) > 0) 
 					{
 					}
+					continue;
+				}
+
+				if (fd == m_wakeupFd)
+				{
+					uint64_t val = 0;
+					while (read(m_wakeupFd, &val, sizeof(val)) > 0) {}
+					ProcessQueuedEvents();
 					continue;
 				}
 
@@ -213,6 +239,35 @@ namespace netscope::ipc
 		}
 		::chmod(m_socketPath.c_str(), 0660);
 
+		if (geteuid() == 0)
+		{
+			struct group grp {};
+			struct group* result = nullptr;
+			std::vector<char> buf(4096);
+			if (getgrnam_r("netscope", &grp, buf.data(), buf.size(), &result) == 0 && result != nullptr)
+			{
+				if (::chown(m_socketPath.c_str(), -1, result->gr_gid) == -1)
+				{
+					LOG_WARN("IPC: Failed to chown {} to group netscope: {}", m_socketPath, strerror(errno));
+				}
+			}
+#ifndef NDEBUG
+			else if (const char* sudoGidEnv = std::getenv("SUDO_GID"))
+			{
+				errno = 0;
+				char* end = nullptr;
+				unsigned long gidVal = std::strtoul(sudoGidEnv, &end, 10);
+				if (errno == 0 && end != sudoGidEnv && *end == '\0')
+				{
+					if (::chown(m_socketPath.c_str(), -1, static_cast<gid_t>(gidVal)) == -1)
+					{
+						LOG_WARN("IPC: Failed to chown {} to SUDO_GID {}: {}", m_socketPath, gidVal, strerror(errno));
+					}
+				}
+			}
+#endif // NDEBUG
+		}
+
 		if (listen(m_listenFd, 16) == -1)
 		{
 			LOG_ERROR("IPC: listen() failed: {}", strerror(errno));
@@ -236,6 +291,7 @@ namespace netscope::ipc
 		if (epoll_ctl(m_epollFd, EPOLL_CTL_ADD, m_listenFd, &ev) == -1)
 		{
 			LOG_ERROR("IPC: epoll_ctl(listen) failed: {}", strerror(errno));
+			CleanUp();
 			return false;
 		}
 
@@ -245,6 +301,24 @@ namespace netscope::ipc
 		if (epoll_ctl(m_epollFd, EPOLL_CTL_ADD, m_shutdownPipe[0], &ev) == -1)
 		{
 			LOG_ERROR("IPC: epoll_ctl(pipe) failed: {}", strerror(errno));
+			CleanUp();
+			return false;
+		}
+
+		m_wakeupFd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+		if (m_wakeupFd == -1)
+		{
+			LOG_ERROR("IPC: eventfd() failed: {}", strerror(errno));
+			CleanUp();
+			return false;
+		}
+
+		ev.events = EPOLLIN;
+		ev.data.fd = m_wakeupFd;
+		if (epoll_ctl(m_epollFd, EPOLL_CTL_ADD, m_wakeupFd, &ev) == -1)
+		{
+			LOG_ERROR("IPC: epoll_ctl(wakeup) failed: {}", strerror(errno));
+			CleanUp();
 			return false;
 		}
 
@@ -263,6 +337,12 @@ namespace netscope::ipc
 		{
 			close(m_epollFd);
 			m_epollFd = -1;
+		}
+
+		if (m_wakeupFd != -1)
+		{
+			::close(m_wakeupFd);
+			m_wakeupFd = -1;
 		}
 
 		if (m_listenFd != -1)
@@ -321,7 +401,7 @@ namespace netscope::ipc
 			auto hello = IpcMapper::BuildDaemonHello(
 				m_instanceId,
 				PROTOCOL_VERSION,
-				2,  // schema_version
+				IPC_SCHEMA_VERSION,  // schema_version
 				m_daemonPid,
 				uptimeMs,
 				CurrentSeq(),
@@ -484,7 +564,7 @@ namespace netscope::ipc
 		// Validate protocol version
 		if (hello->protocolVersion != PROTOCOL_VERSION)
 		{
-			auto errFrame = IpcMapper::BuildErrVersion(PROTOCOL_VERSION, 2);
+			auto errFrame = IpcMapper::BuildErrVersion(PROTOCOL_VERSION, IPC_SCHEMA_VERSION);
 			WriteToClient(fd, errFrame);
 			DisconnectClient(fd, "protocol version mismatch");
 			return;

@@ -24,7 +24,10 @@ namespace netscope
 		// GENERAL
 		std::string databasePath = "netscope.db";
 		std::string bpfObjectPath = "packet_monitor.bpf.o";
+		std::string hostnameBpfObjectPath = "hostname_capture.bpf.o";
 		std::string logLevel = "info";
+		size_t rawQueueCapacity = 65536;
+		Milliseconds shutdownDrainTimeout{ 5000 };
 
 		// FLOW LIFECYCLE
 		Seconds flowIdleTimeout{ 30 };
@@ -39,6 +42,8 @@ namespace netscope
 		// PERSISTENCE
 		size_t persistenceBatchSize = 1000;
 		Milliseconds persistenceBatchDelay{ 1000 };
+		size_t persistenceQueueCapacity = 100000;
+		Seconds persistenceDegradedTimeout{ 300 };
 
 		// RETENTION
 		uint32_t retentionHours = 0;

@@ -4,7 +4,8 @@ add_executable(NetScopeTests
     "tests.cpp"
     "SQLiteDatabaseTest.cpp"
     "ConfigLoaderTest.cpp"
- "ipc/IpcStreamTests.cpp" )
+    "ipc/IpcStreamTests.cpp"
+    "hardening/Phase2HardeningTests.cpp" )
 
 target_link_libraries(NetScopeTests
     PRIVATE
@@ -17,6 +18,7 @@ target_link_libraries(NetScopeTests
         NetscopeHostname
         NetScopeProcessor
         NetScopeStorage
+        NetScopePacketCapture
         NetScopeIpc
 )
 

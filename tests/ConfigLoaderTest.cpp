@@ -135,3 +135,43 @@ ignored_processes = ["curl", "wget", "systemd-resolved"]
     EXPECT_TRUE(config.ignoredProcesses.count("systemd-resolved"));
     EXPECT_FALSE(config.ignoredProcesses.count("chrome"));
 }
+
+// 6. Phase 2 Options & Missing Explicit Override Graceful Fallback
+TEST_F(ConfigLoaderTest, ConfigLoaderPhase2OptionsAndMissingOverride)
+{
+    std::string tomlContent = R"(
+[general]
+hostname_bpf_object_path = "/usr/lib/netscope/hostname_capture.bpf.o"
+raw_queue_capacity = 32768
+shutdown_drain_timeout_ms = 2500
+
+[persistence]
+queue_capacity = 50000
+degraded_timeout_secs = 120
+
+[retention]
+check_interval_secs = 1800
+    )";
+
+    std::string configPath = CreateTempConfigFile("phase2_options.toml", tomlContent);
+    Config config = ConfigLoader::Load(configPath);
+
+    EXPECT_EQ(config.hostnameBpfObjectPath, "/usr/lib/netscope/hostname_capture.bpf.o");
+    EXPECT_EQ(config.rawQueueCapacity, 32768u);
+    EXPECT_EQ(config.shutdownDrainTimeout, Milliseconds(2500));
+    EXPECT_EQ(config.persistenceQueueCapacity, 50000u);
+    EXPECT_EQ(config.persistenceDegradedTimeout, Seconds(120));
+    EXPECT_EQ(config.retentionCheckInterval, Seconds(1800));
+
+    // Missing explicit override file must warn without throwing and return defaults
+    EXPECT_NO_THROW({
+        Config missingCfg = ConfigLoader::Load("/tmp/netscope_test_configs/nonexistent_override_phase2.toml");
+        Config defaults;
+        EXPECT_EQ(missingCfg.rawQueueCapacity, defaults.rawQueueCapacity);
+        EXPECT_EQ(missingCfg.persistenceQueueCapacity, defaults.persistenceQueueCapacity);
+        EXPECT_EQ(missingCfg.persistenceDegradedTimeout, defaults.persistenceDegradedTimeout);
+        EXPECT_EQ(missingCfg.shutdownDrainTimeout, defaults.shutdownDrainTimeout);
+        EXPECT_EQ(missingCfg.hostnameBpfObjectPath, defaults.hostnameBpfObjectPath);
+        EXPECT_EQ(missingCfg.retentionCheckInterval, defaults.retentionCheckInterval);
+    });
+}

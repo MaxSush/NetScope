@@ -1,26 +1,34 @@
 #include "NetscopeApplication.h"
 #include "NetscopeApplication.h"
 #include <logger/Logger.h>
+#include <repository/AppStateRepository.h>
+#include <repository/FlowRepository.h>
+#include <repository/ProcessRepository.h>
 #include <schema/SchemaManager.h>
 
 #include <random>
+#include <unistd.h>
 
 namespace netscope
 {
-	NetscopeApplication::NetscopeApplication()
-		:
-		m_capture(m_queue),
-		m_dispatcher(m_queue, m_pipeline),
-		m_pipeline(m_coordinator),
-		m_processManager(m_capture),
-		m_processAggregator(m_processManager),
-		m_consoleReporter(m_processAggregator, m_flowManager),
-		m_dnsCache(),
-		m_rdnsResolver(m_dnsCache),
-		m_hostnameLoader(m_dnsCache),
-		m_persistenceService(m_database, m_dnsCache, m_rdnsResolver),
-		m_lifecycleScheduler(m_coordinator),
-		m_ipcServer(m_dnsCache, Config::Get().socketPath, 
+NetscopeApplication::NetscopeApplication(std::function<void()> onUnhealthy)
+		: m_onUnhealthy(std::move(onUnhealthy)),
+		 m_queue(Config::Get().rawQueueCapacity),
+		 m_capture(m_queue),
+		 m_coordinator(),
+		 m_pipeline(m_coordinator),
+		 m_dispatcher(m_queue, m_pipeline, m_onUnhealthy),
+		 m_processManager(m_capture),
+		 m_flowManager(),
+		 m_processAggregator(m_processManager),
+		 m_consoleReporter(m_processAggregator, m_flowManager),
+		 m_lifecycleScheduler(m_coordinator),
+		 m_dnsCache(),
+		 m_rdnsResolver(m_dnsCache),
+		 m_hostnameLoader(m_dnsCache),
+		 m_database(),
+		 m_persistenceService(m_database, m_dnsCache, m_rdnsResolver, m_onUnhealthy),
+		 m_ipcServer(m_dnsCache, Config::Get().socketPath,
 			m_instanceId, static_cast<uint32_t>(getpid()), Config::Get().ipcQueueCapacity)
 	{
 		m_pipeline.AddStage(m_processManager);
@@ -33,8 +41,15 @@ namespace netscope
 		m_coordinator.SubscribeOrdered(m_ipcServer);
 	}
 
+	NetscopeApplication::~NetscopeApplication()
+	{
+		Stop();
+	}
+
 	bool NetscopeApplication::Start()
 	{
+		m_stopped.store(false, std::memory_order_release);
+
 		if (!InitializeDatabase())
 		{
 			return false;
@@ -42,14 +57,18 @@ namespace netscope
 
 		if (!StartupAppState())
 		{
+			m_database.Close();
 			return false;
 		}
 
 		if (!m_capture.Initialize())
 		{
 			LOG_ERROR("Error starting Capture Runtime");
+			m_database.Close();
 			return false;
 		}
+
+		m_processManager.SeedRecoveredProcesses(m_survivingProcesses);
 
 		m_hostnameAvailable = m_hostnameLoader.Load();
 		if(!m_hostnameAvailable)
@@ -57,7 +76,7 @@ namespace netscope
 			LOG_WARN("Hostname capture unavailable — continuing without it");
 		}
 
-		m_running = true;
+		m_running.store(true, std::memory_order_release);
 
 		m_persistenceServiceThread = std::thread([this]()
 			{
@@ -65,6 +84,7 @@ namespace netscope
 				{
 					m_persistenceService.Run();
 				}
+				m_persistenceService.RunLoop();
 			});
 
 		m_ipcThread = std::thread([this]()
@@ -74,37 +94,44 @@ namespace netscope
 
 		m_dispatcherThread = std::thread([this]()
 			{
-				while (m_running)
+				while (m_dispatcher.Run())
 				{
 					LOG_TRACE("Dispatcher tick");
-
-					m_dispatcher.Run();
 				}
 			});
 
 		m_lifecycleThread = std::thread([this]()
 			{
-				while (m_running)
+				// Run initial tick immediately so recovered processes that exited during startup seeding are detected
+				while (m_running.load(std::memory_order_acquire))
 				{
-					std::this_thread::sleep_for(Config::Get().lifecycleInterval);
-					
-					if (!m_running)
-					{
-						break;
-					}
-					
 					LOG_TRACE("LifecycleScheduler tick");
 
 					m_lifecycleScheduler.Process();
 					m_ipcServer.SetActiveFlowCount(static_cast<uint32_t>(m_flowManager.ActiveFlowCount()));
+
+					std::unique_lock lock(m_stopMutex);
+					m_stopCv.wait_for(lock, Config::Get().lifecycleInterval, [this]()
+						{
+							return !m_running.load(std::memory_order_acquire);
+						});
 				}
 			});
 
 		m_reportThread = std::thread([this]()
 			{
-				while (m_running)
+				while (m_running.load(std::memory_order_acquire))
 				{
-					std::this_thread::sleep_for(Config::Get().reportInterval);
+					{
+						std::unique_lock lock(m_stopMutex);
+						if (m_stopCv.wait_for(lock, Config::Get().reportInterval, [this]()
+							{
+								return !m_running.load(std::memory_order_acquire);
+							}))
+						{
+							break;
+						}
+					}
 
 					m_consoleReporter.Report();
 				}
@@ -112,7 +139,7 @@ namespace netscope
 
 		m_captureRuntimeThread = std::thread([this]() 
 			{
-				while (m_running)
+				while (m_running.load(std::memory_order_acquire))
 				{
 					m_capture.Run();
 				}
@@ -120,24 +147,26 @@ namespace netscope
 
 		m_retentionThread = std::thread([this]() 
 			{
-				// break sleep into 1-second chunks for fast shutdown by checking m_running
-				for (int i = 0; i < 60 && m_running; ++i)
 				{
-					std::this_thread::sleep_for(Seconds(1));
+					std::unique_lock lock(m_stopMutex);
+					if (m_stopCv.wait_for(lock, Seconds(60), [this]()
+						{
+							return !m_running.load(std::memory_order_acquire);
+						}))
+					{
+						return;
+					}
 				}
 
-				while (m_running)
+				while (m_running.load(std::memory_order_acquire))
 				{
 					m_persistenceService.RunRetention();
 
-					// same pattern
-					auto interval = Config::Get().retentionCheckInterval;
-					auto elapsed = Seconds(0);
-					while (elapsed < interval && m_running)
-					{
-						std::this_thread::sleep_for(Seconds(1));
-						elapsed += Seconds(1);
-					}
+					std::unique_lock lock(m_stopMutex);
+					m_stopCv.wait_for(lock, Config::Get().retentionCheckInterval, [this]()
+						{
+							return !m_running.load(std::memory_order_acquire);
+						});
 				}
 			});
 
@@ -165,61 +194,88 @@ namespace netscope
 
 	void NetscopeApplication::Stop()
 	{
-		m_running = false;
-
-		m_rdnsResolver.Stop();
-
-		m_queue.Shutdown();
-		m_ipcServer.Stop();
-		m_persistenceService.Stop();
-
-		if(m_captureRuntimeThread.joinable())
+		if (m_stopped.exchange(true)) 
 		{
-			m_captureRuntimeThread.join();
+			return;
 		}
 
-		if (m_persistenceServiceThread.joinable())
 		{
-			m_persistenceServiceThread.join();
+			std::lock_guard lock(m_stopMutex);
+			m_running.store(false, std::memory_order_release);
 		}
 
-		if (m_dispatcherThread.joinable())
-		{
-			m_dispatcherThread.join();
-		}
+		m_stopCv.notify_all();
 
-		if (m_reportThread.joinable())
+		if (m_reportThread.joinable()) 
 		{
 			m_reportThread.join();
 		}
 
-		if (m_lifecycleThread.joinable())
+		if (m_lifecycleThread.joinable()) 
 		{
 			m_lifecycleThread.join();
 		}
 
-		if (m_retentionThread.joinable())
+		if (m_retentionThread.joinable()) 
 		{
 			m_retentionThread.join();
 		}
 
-		if (m_ipcThread.joinable())
+		m_rdnsResolver.Stop();
+		if (m_rdnsThread.joinable()) m_rdnsThread.join();
+
+		// Stop capture producers BEFORE unloading BPF ringbuffers
+		if (m_captureRuntimeThread.joinable()) 
 		{
-			m_ipcThread.join();
+			m_captureRuntimeThread.join();
 		}
 
-		if (m_hostnameThread.joinable())
+		m_capture.Stop();
+
+		if (m_hostnameThread.joinable()) 
 		{
 			m_hostnameThread.join();
 		}
 
-		if (m_rdnsThread.joinable())
+		m_hostnameLoader.Unload();
+
+		// Drain raw packet queue, then close active flows cleanly
+		m_queue.Shutdown();
+		if (m_dispatcherThread.joinable()) 
 		{
-			m_rdnsThread.join();
+			m_dispatcherThread.join();
 		}
 
-		m_capture.Stop();
-		m_hostnameLoader.Unload();
+		m_lifecycleScheduler.Shutdown();
+
+		// Drain IPC queue & notify clients
+		m_ipcServer.Stop();
+		if (m_ipcThread.joinable()) 
+		{
+			m_ipcThread.join();
+		}
+
+		// Drain persistence with deadline logging — NEVER close DB before join
+		m_persistenceService.Stop();
+		if (m_persistenceServiceThread.joinable())
+		{
+			if (!m_persistenceService.WaitForCompletion(Config::Get().shutdownDrainTimeout))
+			{
+				LOG_ERROR("Persistence drain exceeded {}ms deadline; waiting for safe worker exit before closing DB",
+					Config::Get().shutdownDrainTimeout.count());
+			}
+			m_persistenceServiceThread.join();
+		}
+
+		if (m_database.IsOpen())
+		{
+			auto ck = m_database.CheckpointWal();
+			if (!ck) 
+			{
+				LOG_WARN("WAL checkpoint on stop failed: {}", ck.message);
+			}
+			m_database.Close();
+		}
 	}
 
 	bool netscope::NetscopeApplication::InitializeDatabase()
@@ -250,7 +306,12 @@ namespace netscope
 
 	bool netscope::NetscopeApplication::StartupAppState()
 	{
+		m_survivingProcesses.clear();
+
 		storage::AppStateRepository appState(m_database);
+		storage::FlowRepository flowRepo(m_database);
+		storage::ProcessRepository procRepo(m_database);
+
 		auto txRes = m_database.BeginTransaction();
 		if (!txRes)
 		{
@@ -264,13 +325,58 @@ namespace netscope
 		ok = ok && static_cast<bool>(appState.Set("daemon_pid", std::to_string(getpid())));
 		ok = ok && static_cast<bool>(appState.Set("started_at", std::to_string(ToUnixMilliseconds(System_Clock::now()))));
 
+		if (ok)
+		{
+			auto staleRes = flowRepo.CloseStaleFlows(CloseReason::DAEMON_RESTARTED);
+			if (!staleRes)
+			{
+				LOG_ERROR("Failed to close stale flows on startup: {}", staleRes.message);
+				ok = false;
+			}
+		}
+
+		if (ok)
+		{
+			auto openProcs = procRepo.GetOpenProcesses();
+			if (!openProcs.HasValue())
+			{
+				LOG_ERROR("Failed to query open processes on startup: {}", openProcs.Error().message);
+				ok = false;
+			}
+			else
+			{
+				const int64_t nowMs = ToUnixMilliseconds(System_Clock::now());
+				for (const auto& rec : openProcs.Value())
+				{
+					auto liveStart = process::ProcessManager::ReadProcessStartTime(rec.info.pid);
+					if (liveStart && *liveStart == rec.info.start_time)
+					{
+						m_survivingProcesses.push_back(rec.info);
+					}
+					else
+					{
+						auto closeRes = procRepo.CloseProcessById(rec.processId, nowMs);
+						if (!closeRes)
+						{
+							LOG_ERROR("Failed to close stale process_id={}: {}", rec.processId, closeRes.message);
+							ok = false;
+							break;
+						}
+					}
+				}
+			}
+		}
+
 		if (!ok || !m_database.Commit())
 		{
 			m_database.Rollback();
-			LOG_ERROR("Failed to persist startup app_state");
+			m_survivingProcesses.clear();
+			LOG_ERROR("Failed startup crash-recovery reconciliation");
 			return false;
 		}
 
-		return ok;
+		LOG_INFO("Crash-recovery complete: {} surviving process(es) seeded for continued tracking",
+			m_survivingProcesses.size());
+		return true;
 	}
 }

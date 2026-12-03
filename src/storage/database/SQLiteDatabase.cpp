@@ -1,4 +1,5 @@
 #include "SQLiteDatabase.h"
+#include "SQLiteDatabase.h"
 #include <sqlite3.h>
 
 namespace netscope::storage
@@ -57,6 +58,10 @@ namespace netscope::storage
 		if (result != SQLITE_OK)
 		{
 			std::string msg = (error_msg != nullptr) ? error_msg : "Unknown SQLITE error.";
+			if (error_msg != nullptr) 
+			{
+				sqlite3_free(error_msg);
+			}
 			return DatabaseResult::Failure(DatabaseStatus::FAILED, DatabaseError::EXECUTE_FAILED, sql + " | " + msg);
 		}
 
@@ -97,5 +102,34 @@ namespace netscope::storage
 	DatabaseResult SQLiteDatabase::Rollback()
 	{
 		return Execute("ROLLBACK;");
+	}
+
+	DatabaseResult netscope::storage::SQLiteDatabase::CheckpointWal()
+	{
+		if (!IsOpen())
+		{
+			return DatabaseResult::Failure(DatabaseStatus::FAILED, DatabaseError::NOT_OPEN, "Database is not opened.");
+		}
+
+		int logFrames = 0;
+		int checkpointedFrames = 0;
+		int rc = sqlite3_wal_checkpoint_v2(m_db, nullptr, SQLITE_CHECKPOINT_TRUNCATE, &logFrames, &checkpointedFrames);
+		if (rc != SQLITE_OK)
+		{
+			return DatabaseResult::Failure(
+				DatabaseStatus::FAILED,
+				DatabaseError::EXECUTE_FAILED,
+				std::string("WAL checkpoint failed: ") + sqlite3_errmsg(m_db));
+		}
+
+		if (logFrames > 0 && checkpointedFrames < logFrames)
+		{
+			return DatabaseResult::Failure(
+				DatabaseStatus::FAILED,
+				DatabaseError::EXECUTE_FAILED,
+				"WAL checkpoint incomplete (busy frames remaining)");
+		}
+
+		return DatabaseResult::Ok();
 	}
 }

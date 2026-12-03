@@ -13,6 +13,7 @@ namespace netscope::flow
 
 		void Process(processing::ProcessingContext& context) override;
 		void Process(processing::LifecycleContext& context) override;
+		void OnShutdown(processing::LifecycleContext& context) override;
 
 		void CleanUpExpired(Steady_TimePoint now) override;
 

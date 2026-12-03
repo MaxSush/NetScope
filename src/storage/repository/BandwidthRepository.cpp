@@ -142,7 +142,10 @@ namespace netscope::storage
             return result;
         }
 
-        statement->Execute();
+        if (statement->Execute() != StepResult::DONE)
+        {
+            return DatabaseResult::Failure(DatabaseStatus::FAILED, DatabaseError::EXECUTE_FAILED, "Failed to purge bandwidth rows");
+        }
         return DatabaseResult::Ok();
     }
 
@@ -165,7 +168,10 @@ namespace netscope::storage
             return result;
         }
 
-        statement->Execute();
+        if (statement->Execute() != StepResult::DONE)
+        {
+            return DatabaseResult::Failure(DatabaseStatus::FAILED, DatabaseError::EXECUTE_FAILED, "Failed to purge bandwidth rows");
+        }
         return DatabaseResult::Ok();
     }
 }

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <spdlog/spdlog.h>
+#include <string>
 
 namespace netscope
 {
@@ -8,6 +9,7 @@ namespace netscope
 	{
 	public:
 		static void Initialize();
+		static void SetLevel(const std::string& level);
 	private:
 	};
 }

@@ -41,3 +41,8 @@ FetchContent_MakeAvailable(googletest)
 enable_testing()
 
 add_subdirectory(tests)
+
+install(FILES deploy/netscope.toml
+    DESTINATION share/netscope
+    RENAME netscope.toml.default
+)
