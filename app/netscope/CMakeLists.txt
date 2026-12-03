@@ -11,7 +11,6 @@ target_include_directories(NetScope
 
 target_link_libraries(NetScope PRIVATE
     NetScopeApplication
-    NetScopeCore
     NetScopeFlow
     NetScopePacketCapture
     NetScopePresentation

@@ -17,9 +17,10 @@ target_include_directories(NetScopeCore
 )
 
 target_link_libraries(NetScopeCore
-    PRIVATE
+    PUBLIC
         fmt::fmt
         spdlog::spdlog
+    PRIVATE
         tomlplusplus::tomlplusplus
 )
 

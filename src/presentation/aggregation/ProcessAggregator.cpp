@@ -1,6 +1,7 @@
 #include "ProcessAggregator.h"
 #include <config/Config.h>
 #include <algorithm>
+#include <unordered_map>
 
 namespace netscope
 {
@@ -18,20 +19,23 @@ namespace netscope
 			auto [it, inserted] = processes.try_emplace(flow.pid);
 
 			flow::ProcessView& process = it->second;
-			
+
 			if (inserted)
 			{
 				process.pid = flow.pid;
-				if (auto info = m_processManager.Resolve(flow.pid))
+				if (auto cached = m_processManager.TryGetCached(flow.pid))
 				{
-					process.processName = info->process.get().name;
+					process.startTime = cached->info.start_time;
+					process.processName = cached->info.name.empty() ? "[Unknown]" : cached->info.name;
+					process.exited = (cached->state == process::ProcessState::TERMINATED);
 				}
 				else
 				{
-					process.processName = "[Terminated]";
+					process.exited = (flow.state == flow::FlowState::CLOSED);
+					process.processName = process.exited ? "[Exited]" : ("pid:" + std::to_string(flow.pid));
 				}
 			}
-			
+
 			process.statistics += flow.statistics;
 
 			if (flow.state == flow::FlowState::CLOSED)
@@ -47,7 +51,10 @@ namespace netscope
 				++process.activeConnections;
 			}
 
-			process.ifindex = flow.ifindex;
+			if (flow.ifindex != 0 && (process.ifindex == 0 || flow.state != flow::FlowState::CLOSED))
+			{
+				process.ifindex = flow.ifindex;
+			}
 		}
 
 		std::vector<flow::ProcessView> result;
@@ -57,8 +64,9 @@ namespace netscope
 			result.emplace_back(std::move(process));
 		}
 
-		std::sort(result.begin(), result.end(), [](const flow::ProcessView& a, const flow::ProcessView& b) {
-			return a.pid < b.pid;
+		std::sort(result.begin(), result.end(), [](const flow::ProcessView& a, const flow::ProcessView& b)
+			{
+				return a.pid < b.pid;
 			});
 
 		return result;

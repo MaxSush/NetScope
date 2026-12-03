@@ -13,6 +13,7 @@ target_link_libraries(NetScopePresentation
     NetScopeFlow
     NetScopeProcess
     NetScopeShared
+    NetscopeHostname
 )
 
 target_compile_features(NetScopePresentation PUBLIC cxx_std_17)

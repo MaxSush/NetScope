@@ -1,5 +1,4 @@
 #include "NetscopeApplication.h"
-#include "NetscopeApplication.h"
 #include <logger/Logger.h>
 #include <repository/AppStateRepository.h>
 #include <repository/FlowRepository.h>
@@ -21,15 +20,14 @@ NetscopeApplication::NetscopeApplication(std::function<void()> onUnhealthy)
 		 m_processManager(m_capture),
 		 m_flowManager(),
 		 m_processAggregator(m_processManager),
-		 m_consoleReporter(m_processAggregator, m_flowManager),
 		 m_lifecycleScheduler(m_coordinator),
 		 m_dnsCache(),
 		 m_rdnsResolver(m_dnsCache),
 		 m_hostnameLoader(m_dnsCache),
 		 m_database(),
 		 m_persistenceService(m_database, m_dnsCache, m_rdnsResolver, m_onUnhealthy),
-		 m_ipcServer(m_dnsCache, Config::Get().socketPath,
-			m_instanceId, static_cast<uint32_t>(getpid()), Config::Get().ipcQueueCapacity)
+		 m_ipcServer(m_dnsCache, Config::Get().socketPath, m_instanceId, static_cast<uint32_t>(getpid()), Config::Get().ipcQueueCapacity),
+		 m_consoleReporter(m_processAggregator, m_flowManager, &m_dnsCache)
 	{
 		m_pipeline.AddStage(m_processManager);
 		m_pipeline.AddStage(m_flowManager);
@@ -76,14 +74,11 @@ NetscopeApplication::NetscopeApplication(std::function<void()> onUnhealthy)
 			LOG_WARN("Hostname capture unavailable — continuing without it");
 		}
 
+		m_startedAt = Steady_Clock::now();
 		m_running.store(true, std::memory_order_release);
 
 		m_persistenceServiceThread = std::thread([this]()
 			{
-				while (m_running)
-				{
-					m_persistenceService.Run();
-				}
 				m_persistenceService.RunLoop();
 			});
 
@@ -118,24 +113,29 @@ NetscopeApplication::NetscopeApplication(std::function<void()> onUnhealthy)
 				}
 			});
 
-		m_reportThread = std::thread([this]()
-			{
-				while (m_running.load(std::memory_order_acquire))
+		if (Config::Get().consoleEnabled)
+		{
+			m_consoleReporter.InitializeSession();
+			m_reportThread = std::thread([this]()
 				{
+					m_consoleReporter.Report(BuildConsoleStatus());
+					while (m_running.load(std::memory_order_acquire))
 					{
-						std::unique_lock lock(m_stopMutex);
-						if (m_stopCv.wait_for(lock, Config::Get().reportInterval, [this]()
-							{
-								return !m_running.load(std::memory_order_acquire);
-							}))
 						{
-							break;
+							std::unique_lock lock(m_stopMutex);
+							if (m_stopCv.wait_for(lock, Config::Get().reportInterval, [this]()
+								{
+									return !m_running.load(std::memory_order_acquire);
+								}))
+							{
+								break;
+							}
 						}
-					}
 
-					m_consoleReporter.Report();
-				}
-			});
+						m_consoleReporter.Report(BuildConsoleStatus());
+					}
+				});
+		}
 
 		m_captureRuntimeThread = std::thread([this]() 
 			{
@@ -210,6 +210,7 @@ NetscopeApplication::NetscopeApplication(std::function<void()> onUnhealthy)
 		{
 			m_reportThread.join();
 		}
+		m_consoleReporter.RestoreTerminal();
 
 		if (m_lifecycleThread.joinable()) 
 		{
@@ -378,5 +379,31 @@ NetscopeApplication::NetscopeApplication(std::function<void()> onUnhealthy)
 		LOG_INFO("Crash-recovery complete: {} surviving process(es) seeded for continued tracking",
 			m_survivingProcesses.size());
 		return true;
+	}
+
+	presentation::ConsoleStatusSnapshot NetscopeApplication::BuildConsoleStatus() const
+	{
+		presentation::ConsoleStatusSnapshot s{};
+		s.uptimeMs = static_cast<uint64_t>(
+			std::chrono::duration_cast<Milliseconds>(Steady_Clock::now() - m_startedAt).count());
+		s.captureDegraded = m_capture.IsCaptureDegraded();
+		s.userspaceDrops = m_capture.UserspaceDrops();
+		s.kernelDrops = m_capture.KernelRingbufDrops();
+
+		switch (m_persistenceService.Health())
+		{
+		case storage::PersistenceHealth::HEALTHY:
+			s.persistenceHealth = "HEALTHY";
+			break;
+		case storage::PersistenceHealth::RETRYING_DB_ERROR:
+			s.persistenceHealth = "RETRYING";
+			break;
+		case storage::PersistenceHealth::UNHEALTHY:
+			s.persistenceHealth = "UNHEALTHY";
+			break;
+		}
+
+		s.ipcClients = m_ipcServer.GetClientCount();
+		return s;
 	}
 }

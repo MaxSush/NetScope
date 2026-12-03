@@ -175,3 +175,28 @@ check_interval_secs = 1800
         EXPECT_EQ(missingCfg.retentionCheckInterval, defaults.retentionCheckInterval);
     });
 }
+
+// 7. Display / Console Reporter Options
+TEST_F(ConfigLoaderTest, Load_DisplayOptions_ParsedCorrectly)
+{
+    Config defaults;
+    EXPECT_FALSE(defaults.consoleEnabled);
+    EXPECT_TRUE(defaults.consoleShowFlows);
+    EXPECT_EQ(defaults.consoleMaxRows, 15u);
+
+    std::string tomlContent = R"(
+[display]
+report_interval_secs = 2
+enabled = true
+show_flows = false
+max_rows = 30
+    )";
+
+    std::string configPath = CreateTempConfigFile("display_options.toml", tomlContent);
+    Config config = ConfigLoader::Load(configPath);
+
+    EXPECT_EQ(config.reportInterval, Seconds(2));
+    EXPECT_TRUE(config.consoleEnabled);
+    EXPECT_FALSE(config.consoleShowFlows);
+    EXPECT_EQ(config.consoleMaxRows, 30u);
+}

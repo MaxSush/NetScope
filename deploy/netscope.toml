@@ -22,3 +22,9 @@ check_interval_secs = 3600
 socket_path = "/run/netscope/netscope.sock"
 queue_capacity = 16384
 heartbeat_interval_secs = 5
+
+[display]
+report_interval_secs = 1
+enabled = false
+show_flows = true
+max_rows = 15

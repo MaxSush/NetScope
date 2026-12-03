@@ -8,8 +8,10 @@ namespace netscope::flow
 {
 	struct ProcessView
 	{
-		pid_t pid;
+		pid_t pid = 0;
+		uint64_t startTime = 0;
 		std::string processName;
+		bool exited = false;
 
 		FlowStatistics statistics;
 
@@ -17,6 +19,6 @@ namespace netscope::flow
 		size_t idleConnections = 0;
 		size_t closeConnections = 0;
 
-		uint32_t ifindex;
+		uint32_t ifindex = 0;
 	};
 }

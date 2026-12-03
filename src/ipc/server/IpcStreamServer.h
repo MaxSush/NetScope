@@ -29,6 +29,7 @@ namespace netscope::ipc
 
 		uint64_t CurrentSeq() const;
 		void SetActiveFlowCount(uint32_t count);
+		uint32_t GetClientCount() const;
 
 	private:
 		std::string m_socketPath;
@@ -40,6 +41,7 @@ namespace netscope::ipc
 		std::atomic<uint64_t> m_currentSeq{ 0 };
 		std::atomic<bool> m_overflowFlag{ false };
 		std::atomic<uint32_t> m_activeFlowCount{ 0 };
+		std::atomic<uint32_t> m_clientCount{ 0 };
 
 		IpcMapper m_mapper;
 		ReplayBuffer m_replayBuffer;

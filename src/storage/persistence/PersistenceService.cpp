@@ -464,8 +464,8 @@ namespace netscope::storage
 				seqEvent.event
 			);
 		}
-		LOG_INFO("Input batch size: {}", m_batchBuffer.size());
-		LOG_INFO("Optimized size: {}", optimized.size());
+		LOG_DEBUG("Input batch size: {}", m_batchBuffer.size());
+		LOG_DEBUG("Optimized size: {}", optimized.size());
 
 		m_batchBuffer.swap(optimized);
 	}

@@ -18,18 +18,37 @@ int main(int argc, char* argv[])
 	Logger::Initialize();
 
 	std::optional<std::string> configPath;
-	for (int i = 0; i < argc; ++i)
+	bool consoleCli = false;
+	for (int i = 1; i < argc; ++i)
 	{
 		std::string arg = argv[i];
 		if (arg == "--config" && i + 1 < argc)
 		{
 			configPath = argv[++i];
 		}
+		else if (arg == "--console")
+		{
+			consoleCli = true;
+		}
 	}
 
-	Config::Initialize(ConfigLoader::Load(configPath));
+	Config loadedConfig = ConfigLoader::Load(configPath);
+	if (consoleCli)
+	{
+		loadedConfig.consoleEnabled = true;
+	}
+	Config::Initialize(std::move(loadedConfig));
 	const auto& config = Config::Get();
-	Logger::SetLevel(config.logLevel);
+
+	if (config.consoleEnabled && ::isatty(STDOUT_FILENO))
+	{
+		// Suppress info/debug terminal chatter while NetScope Lite TUI owns stdout
+		Logger::SetLevel(config.logLevel == "off" ? "off" : "err");
+	}
+	else
+	{
+		Logger::SetLevel(config.logLevel);
+	}
 
 	LOG_INFO("Netscope starting. Database={} BPF={}", config.databasePath, config.bpfObjectPath);
 

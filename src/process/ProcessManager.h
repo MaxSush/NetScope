@@ -36,6 +36,12 @@ namespace netscope::process
 		}
 	};
 
+	struct CachedProcessSnapshot
+	{
+		ProcessInfo info;
+		ProcessState state = ProcessState::UNKNOWN;
+	};
+
 	class ProcessManager :	public processing::IContextProcessor,
 							public processing::ILifecycleProcessor
 	{
@@ -50,6 +56,7 @@ namespace netscope::process
 
 		std::vector<ProcessInfo> GetProcesses() const;
 		std::optional<ProcessResult> Resolve(uint32_t pid);
+		std::optional<CachedProcessSnapshot> TryGetCached(uint32_t pid) const;
 
 		static uint64_t GetBootTimeSeconds();
 		static std::optional<uint64_t> ReadProcessStartTime(uint32_t pid);
@@ -64,6 +71,6 @@ namespace netscope::process
 
 		std::unordered_map<uint32_t, CachedProcess> m_cache;
 
-		std::mutex m_mutex;
+		mutable std::mutex m_mutex;
 	};
 }

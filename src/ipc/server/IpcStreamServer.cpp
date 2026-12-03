@@ -188,6 +188,11 @@ namespace netscope::ipc
 		m_activeFlowCount.store(count, std::memory_order_release);
 	}
 
+	uint32_t IpcStreamServer::GetClientCount() const
+	{
+		return m_clientCount.load(std::memory_order_acquire);
+	}
+
 	bool IpcStreamServer::SetupListenSocket()
 	{
 		if (m_socketPath.empty() || m_socketPath.size() >= sizeof(sockaddr_un::sun_path))
@@ -332,6 +337,7 @@ namespace netscope::ipc
 			close(fd);
 		}
 		m_clients.clear();
+		m_clientCount.store(0, std::memory_order_release);
 
 		if (m_epollFd != -1)
 		{
@@ -396,6 +402,7 @@ namespace netscope::ipc
 			client.fd = clientFd;
 			client.state = ClientConnection::State::AWAITING_HELLO;
 			m_clients.emplace(clientFd, std::move(client));
+			m_clientCount.store(static_cast<uint32_t>(m_clients.size()), std::memory_order_release);
 
 			uint64_t uptimeMs = static_cast<uint64_t>(NowMs() - m_startTimeMs);
 			auto hello = IpcMapper::BuildDaemonHello(
@@ -425,6 +432,7 @@ namespace netscope::ipc
 		epoll_ctl(m_epollFd, EPOLL_CTL_DEL, fd, nullptr);
 		close(fd);
 		m_clients.erase(it);
+		m_clientCount.store(static_cast<uint32_t>(m_clients.size()), std::memory_order_release);
 	}
 
 	void IpcStreamServer::DisconnectAllClients(uint8_t resyncReason)

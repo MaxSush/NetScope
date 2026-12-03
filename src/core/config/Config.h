@@ -56,6 +56,9 @@ namespace netscope
 
 		// DISPLAY
 		Seconds reportInterval{ 1 };
+		bool consoleEnabled = false;
+		bool consoleShowFlows = true;
+		size_t consoleMaxRows = 15;
 
 		// IPC
 		std::string socketPath = "/run/netscope/netscope.sock";

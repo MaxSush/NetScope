@@ -108,6 +108,17 @@ namespace netscope::process
 		return processes;
 	}
 
+	std::optional<CachedProcessSnapshot> ProcessManager::TryGetCached(uint32_t pid) const
+	{
+		std::lock_guard lock(m_mutex);
+		auto it = m_cache.find(pid);
+		if (it == m_cache.end())
+		{
+			return std::nullopt;
+		}
+		return CachedProcessSnapshot{ it->second.process, it->second.state };
+	}
+
 	std::optional<ProcessResult> ProcessManager::Resolve(uint32_t pid)
 	{
 		auto now = std::chrono::steady_clock::now();

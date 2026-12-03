@@ -42,6 +42,7 @@ namespace netscope
 		uint64_t m_instanceId = GenerateInstanceId();
 
 		bool StartupAppState();
+		presentation::ConsoleStatusSnapshot BuildConsoleStatus() const;
 
 		std::function<void()> m_onUnhealthy;
 
@@ -56,7 +57,6 @@ namespace netscope
 		flow::FlowManager m_flowManager;
 
 		ProcessAggregator m_processAggregator;
-		presentation::ConsoleReporter m_consoleReporter;
 
 		processing::LifecycleScheduler m_lifecycleScheduler;
 
@@ -68,6 +68,7 @@ namespace netscope
 		storage::PersistenceService m_persistenceService;
 
 		ipc::IpcStreamServer m_ipcServer;
+		presentation::ConsoleReporter m_consoleReporter;
 
 		std::thread m_captureRuntimeThread;
 		std::thread m_persistenceServiceThread;
@@ -85,6 +86,8 @@ namespace netscope
 		std::atomic<bool> m_stopped{ false };
 
 		bool m_hostnameAvailable = false;
+
+		Steady_TimePoint m_startedAt{};
 
 		std::vector<process::ProcessInfo> m_survivingProcesses;
 	};

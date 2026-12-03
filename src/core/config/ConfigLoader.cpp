@@ -186,7 +186,25 @@ namespace netscope
 			// DISPLAY
 			if (auto v = tbl["display"]["report_interval_secs"].value<int64_t>())
 			{
-				config.reportInterval = Seconds(*v);
+				if (*v > 0)
+				{
+					config.reportInterval = Seconds(*v);
+				}
+			}
+			if (auto v = tbl["display"]["enabled"].value<bool>())
+			{
+				config.consoleEnabled = *v;
+			}
+			if (auto v = tbl["display"]["show_flows"].value<bool>())
+			{
+				config.consoleShowFlows = *v;
+			}
+			if (auto v = tbl["display"]["max_rows"].value<int64_t>())
+			{
+				if (*v > 0)
+				{
+					config.consoleMaxRows = static_cast<size_t>(*v);
+				}
 			}
 
 			// IPC

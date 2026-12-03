@@ -119,7 +119,6 @@ namespace netscope
 		object = bpf_object__open_file(Config::Get().bpfObjectPath.c_str(), nullptr);
 		if (!object)
 		{
-			
 			return false;
 		}
 		if (bpf_object__load(object))
