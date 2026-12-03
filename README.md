@@ -18,10 +18,7 @@ NetScope instruments socket traffic and hostname resolution directly inside the 
 
 Interactive alternate-screen terminal view displaying live upload/download rates (`UP/s`, `DOWN/s`), resolved interfaces (`wlan0`, `eth0`, `lo`), capture/persistence/IPC health status, and top active flows with DNS/SNI hostnames.
 
-> **[Image Placeholder — Upload Live Console Terminal Screenshot Here]**
-> ```markdown
-> ![NetScope Lite Console Output](docs/screenshots/netscoped-console.png)
-> ```
+![NetScope Lite Console Output](docs/screenshots/netscoped-console.png)
 
 ---
 
@@ -29,10 +26,7 @@ Interactive alternate-screen terminal view displaying live upload/download rates
 
 Default background mode without terminal UI — logs structured runtime diagnostics to `stderr` and rotating log files (`logs/netscope.log`), maintains the SQLite WAL database, and serves IPC streams over Unix Domain Socket.
 
-> **[Image Placeholder — Upload Headless Daemon Screenshot Here]**
-> ```markdown
-> ![NetScope Headless Daemon Running](docs/screenshots/netscoped-headless.png)
-> ```
+![NetScope Headless Daemon Running](docs/screenshots/netscope-headless.png)
 
 ---
 
