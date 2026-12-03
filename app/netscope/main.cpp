@@ -40,17 +40,18 @@ int main(int argc, char* argv[])
 	Config::Initialize(std::move(loadedConfig));
 	const auto& config = Config::Get();
 
-	if (config.consoleEnabled && ::isatty(STDOUT_FILENO))
-	{
-		// Suppress info/debug terminal chatter while NetScope Lite TUI owns stdout
-		Logger::SetLevel(config.logLevel == "off" ? "off" : "err");
-	}
-	else
-	{
-		Logger::SetLevel(config.logLevel);
-	}
+	const bool consoleTty = config.consoleEnabled && (::isatty(STDOUT_FILENO) != 0);
+	Logger::Configure(
+		config.logFilePath,
+		config.logMaxSizeMb,
+		config.logMaxFiles,
+		config.logLevel,
+		consoleTty);
 
-	LOG_INFO("Netscope starting. Database={} BPF={}", config.databasePath, config.bpfObjectPath);
+	LOG_INFO("Netscope starting. Database={} BPF={} Log={}",
+		config.databasePath,
+		config.bpfObjectPath,
+		config.logFilePath.empty() ? "(stderr only)" : config.logFilePath);
 
 	std::signal(SIGPIPE, SIG_IGN);
 
@@ -89,6 +90,7 @@ int main(int argc, char* argv[])
 		app.Stop();
 		close(sfd);
 		close(unhealthyFd);
+		Logger::Shutdown();
 		return 1;
 	}
 
@@ -135,5 +137,6 @@ int main(int argc, char* argv[])
 	app.Stop();
 	close(sfd);
 	close(unhealthyFd);
+	Logger::Shutdown();
 	return exitCode;
 }

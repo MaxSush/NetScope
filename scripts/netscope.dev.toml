@@ -1,0 +1,50 @@
+# NetScope Local Development Configuration
+# Run from repo root:
+#   sudo ./out/build/linux-debug/app/netscope/netscoped --config scripts/netscope.dev.toml --console
+
+[general]
+database_path = "out/build/linux-debug/app/netscope/netscope.db"
+bpf_object_path = "out/build/linux-debug/app/netscope/packet_monitor.bpf.o"
+hostname_bpf_object_path = "out/build/linux-debug/app/netscope/hostname_capture.bpf.o"
+log_level = "info"
+log_file = "out/build/linux-debug/app/netscope/logs/netscope.log"
+log_max_size_mb = 10
+log_max_files = 3
+raw_queue_capacity = 65536
+shutdown_drain_timeout_ms = 5000
+
+[flow]
+idle_timeout_secs = 30
+tcp_idle_hard_timeout_secs = 600
+udp_idle_close_timeout_secs = 60
+eviction_timeout_secs = 60
+
+[process]
+eviction_timeout_secs = 60
+ignored_processes = []
+
+[persistence]
+batch_size = 1000
+batch_delay_ms = 1000
+queue_capacity = 100000
+degraded_timeout_secs = 300
+
+[retention]
+retention_hours = 0
+hourly_retention_days = 7
+daily_retention_days = 365
+check_interval_secs = 3600
+
+[lifecycle]
+interval_secs = 5
+
+[ipc]
+socket_path = "/tmp/netscope.sock"
+queue_capacity = 16384
+heartbeat_interval_secs = 5
+
+[display]
+report_interval_secs = 1
+enabled = false
+show_flows = true
+max_rows = 15

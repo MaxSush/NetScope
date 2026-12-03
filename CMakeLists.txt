@@ -42,7 +42,7 @@ enable_testing()
 
 add_subdirectory(tests)
 
-install(FILES deploy/netscope.toml
+install(FILES scripts/netscope.toml
     DESTINATION share/netscope
     RENAME netscope.toml.default
 )

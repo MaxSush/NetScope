@@ -26,6 +26,9 @@ namespace netscope
 		std::string bpfObjectPath = "packet_monitor.bpf.o";
 		std::string hostnameBpfObjectPath = "hostname_capture.bpf.o";
 		std::string logLevel = "info";
+		std::string logFilePath = "logs/netscope.log";
+		size_t logMaxSizeMb = 10;
+		size_t logMaxFiles = 3;
 		size_t rawQueueCapacity = 65536;
 		Milliseconds shutdownDrainTimeout{ 5000 };
 

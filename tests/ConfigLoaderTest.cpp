@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 #include <config/ConfigLoader.h>
+#include <logger/Logger.h>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -199,4 +200,46 @@ max_rows = 30
     EXPECT_TRUE(config.consoleEnabled);
     EXPECT_FALSE(config.consoleShowFlows);
     EXPECT_EQ(config.consoleMaxRows, 30u);
+}
+
+// 8. Log File Config & Rotating Multi-Sink File Writing
+TEST_F(ConfigLoaderTest, Load_LoggingOptions_AndFileSink)
+{
+    Config defaults;
+    EXPECT_EQ(defaults.logFilePath, "logs/netscope.log");
+    EXPECT_EQ(defaults.logMaxSizeMb, 10u);
+    EXPECT_EQ(defaults.logMaxFiles, 3u);
+
+    const std::string logPath = (m_tempDir / "logs" / "test_netscope.log").string();
+    std::error_code ec;
+    fs::remove_all(m_tempDir / "logs", ec);
+
+    std::string tomlContent = R"(
+[general]
+log_level = "debug"
+log_file = ")" + logPath + R"("
+log_max_size_mb = 5
+log_max_files = 2
+    )";
+
+    std::string configPath = CreateTempConfigFile("logging_options.toml", tomlContent);
+    Config config = ConfigLoader::Load(configPath);
+
+    EXPECT_EQ(config.logLevel, "debug");
+    EXPECT_EQ(config.logFilePath, logPath);
+    EXPECT_EQ(config.logMaxSizeMb, 5u);
+    EXPECT_EQ(config.logMaxFiles, 2u);
+
+    Logger::Configure(config.logFilePath, config.logMaxSizeMb, config.logMaxFiles, config.logLevel, /*quietConsole=*/true);
+    LOG_DEBUG("file sink debug message");
+    LOG_INFO("file sink info message");
+    Logger::Shutdown();
+
+    ASSERT_TRUE(fs::exists(logPath));
+    std::ifstream ifs(logPath);
+    std::string contents((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+    EXPECT_NE(contents.find("file sink debug message"), std::string::npos);
+    EXPECT_NE(contents.find("file sink info message"), std::string::npos);
+
+    Logger::Initialize();
 }

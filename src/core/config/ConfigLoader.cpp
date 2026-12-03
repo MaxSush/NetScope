@@ -82,6 +82,24 @@ namespace netscope
 			{
 				config.logLevel = *v;
 			}
+			if (auto v = tbl["general"]["log_file"].value<std::string>())
+			{
+				config.logFilePath = *v;
+			}
+			if (auto v = tbl["general"]["log_max_size_mb"].value<int64_t>())
+			{
+				if (*v > 0)
+				{
+					config.logMaxSizeMb = static_cast<size_t>(*v);
+				}
+			}
+			if (auto v = tbl["general"]["log_max_files"].value<int64_t>())
+			{
+				if (*v > 0)
+				{
+					config.logMaxFiles = static_cast<size_t>(*v);
+				}
+			}
 			if (auto v = tbl["general"]["raw_queue_capacity"].value<int64_t>())
 			{
 				if (*v > 0) 

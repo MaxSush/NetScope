@@ -33,6 +33,8 @@ StateDirectory=netscope
 StateDirectoryMode=0770
 RuntimeDirectory=netscope
 RuntimeDirectoryMode=0770
+LogsDirectory=netscope
+LogsDirectoryMode=0750
 
 [Install]
 WantedBy=multi-user.target

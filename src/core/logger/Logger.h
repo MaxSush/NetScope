@@ -1,6 +1,7 @@
 #pragma once
 
 #include <spdlog/spdlog.h>
+#include <cstddef>
 #include <string>
 
 namespace netscope
@@ -9,7 +10,14 @@ namespace netscope
 	{
 	public:
 		static void Initialize();
+		static void Configure(
+			const std::string& logFilePath,
+			size_t maxSizeMb,
+			size_t maxFiles,
+			const std::string& logLevel,
+			bool quietConsole = false);
 		static void SetLevel(const std::string& level);
+		static void Shutdown();
 	private:
 	};
 }
