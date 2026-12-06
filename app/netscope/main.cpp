@@ -18,7 +18,6 @@ int main(int argc, char* argv[])
 	Logger::Initialize();
 
 	std::optional<std::string> configPath;
-	bool consoleCli = false;
 	for (int i = 1; i < argc; ++i)
 	{
 		std::string arg = argv[i];
@@ -26,27 +25,17 @@ int main(int argc, char* argv[])
 		{
 			configPath = argv[++i];
 		}
-		else if (arg == "--console")
-		{
-			consoleCli = true;
-		}
 	}
 
 	Config loadedConfig = ConfigLoader::Load(configPath);
-	if (consoleCli)
-	{
-		loadedConfig.consoleEnabled = true;
-	}
 	Config::Initialize(std::move(loadedConfig));
 	const auto& config = Config::Get();
 
-	const bool consoleTty = config.consoleEnabled && (::isatty(STDOUT_FILENO) != 0);
 	Logger::Configure(
 		config.logFilePath,
 		config.logMaxSizeMb,
 		config.logMaxFiles,
-		config.logLevel,
-		consoleTty);
+		config.logLevel);
 
 	LOG_INFO("Netscope starting. Database={} BPF={} Log={}",
 		config.databasePath,

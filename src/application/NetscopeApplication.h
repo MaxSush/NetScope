@@ -11,7 +11,6 @@
 #include <manager/FlowManager.h>
 #include <runtime/CaptureRuntime.h>
 #include <ProcessManager.h> 
-#include <console/ConsoleReporter.h>
 
 #include <lifecycle/LifecycleScheduler.h>
 
@@ -42,7 +41,6 @@ namespace netscope
 		uint64_t m_instanceId = GenerateInstanceId();
 
 		bool StartupAppState();
-		presentation::ConsoleStatusSnapshot BuildConsoleStatus() const;
 
 		std::function<void()> m_onUnhealthy;
 
@@ -56,8 +54,6 @@ namespace netscope
 		process::ProcessManager m_processManager;
 		flow::FlowManager m_flowManager;
 
-		ProcessAggregator m_processAggregator;
-
 		processing::LifecycleScheduler m_lifecycleScheduler;
 
 		hostname::DnsCache m_dnsCache;
@@ -68,12 +64,10 @@ namespace netscope
 		storage::PersistenceService m_persistenceService;
 
 		ipc::IpcStreamServer m_ipcServer;
-		presentation::ConsoleReporter m_consoleReporter;
 
 		std::thread m_captureRuntimeThread;
 		std::thread m_persistenceServiceThread;
 		std::thread m_dispatcherThread;
-		std::thread m_reportThread;
 		std::thread m_lifecycleThread;
 		std::thread m_hostnameThread;
 		std::thread m_rdnsThread;
@@ -86,8 +80,6 @@ namespace netscope
 		std::atomic<bool> m_stopped{ false };
 
 		bool m_hostnameAvailable = false;
-
-		Steady_TimePoint m_startedAt{};
 
 		std::vector<process::ProcessInfo> m_survivingProcesses;
 	};

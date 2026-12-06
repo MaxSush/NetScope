@@ -11,9 +11,9 @@ target_include_directories(NetScopeApplication
 target_link_libraries(NetScopeApplication
     PUBLIC
     NetScopeCore
+    NetScopeProcess
     NetScopeProcessor
     NetScopeFlow
-    NetScopePresentation
     NetScopePacketCapture
     NetScopeStorage
     NetScopeIpc

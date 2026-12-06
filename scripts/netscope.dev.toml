@@ -1,6 +1,6 @@
 # NetScope Local Development Configuration
 # Run from repo root:
-#   sudo ./out/build/linux-debug/app/netscope/netscoped --config scripts/netscope.dev.toml --console
+#   sudo ./out/build/linux-debug/app/netscope/netscoped --config scripts/netscope.dev.toml
 
 [general]
 database_path = "out/build/linux-debug/app/netscope/netscope.db"
@@ -42,9 +42,3 @@ interval_secs = 5
 socket_path = "/tmp/netscope.sock"
 queue_capacity = 16384
 heartbeat_interval_secs = 5
-
-[display]
-report_interval_secs = 1
-enabled = false
-show_flows = true
-max_rows = 15

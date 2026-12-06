@@ -6,7 +6,6 @@ add_executable(NetScopeTests
     "ConfigLoaderTest.cpp"
     "ipc/IpcStreamTests.cpp"
     "hardening/Phase2HardeningTests.cpp"
-    "presentation/ConsoleReporterTests.cpp"
     "process/ProcessHierarchyTests.cpp"
     "processing/NetworkCoordinatorHierarchyTests.cpp"
     "storage/ProcessHierarchyStorageTests.cpp" )
@@ -22,7 +21,6 @@ target_link_libraries(NetScopeTests
         NetscopeHostname
         NetScopeProcessor
         NetScopeStorage
-        NetScopePresentation
         NetScopePacketCapture
         NetScopeIpc
 )

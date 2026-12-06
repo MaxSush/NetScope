@@ -13,7 +13,6 @@ target_link_libraries(NetScope PRIVATE
     NetScopeApplication
     NetScopeFlow
     NetScopePacketCapture
-    NetScopePresentation
     NetScopeProcess
     NetScopeProcessor
 )
