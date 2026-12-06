@@ -10,7 +10,7 @@ add_library(NetScopeShared STATIC
     "model/FlowState.h"
     "model/ProcessInfo.h"
     "model/ProcessResult.h"
-    "activity/FlowClosedEvent.h" "activity/ProcessClosedEvent.h" "activity/FlowCreatedEvent.h" "activity/FlowUpdatedEvent.h"
+    "activity/FlowClosedEvent.h" "activity/ProcessClosedEvent.h" "activity/ProcessDiscoveredEvent.h" "activity/FlowCreatedEvent.h" "activity/FlowUpdatedEvent.h"
     "pipeline/LifecycleContext.h" "pipeline/ProcessingContext.h" 
     "pipeline/ILifecycleProcessor.h" "pipeline/IContextProcessor.h"
     "activity/DomainEvent.h"

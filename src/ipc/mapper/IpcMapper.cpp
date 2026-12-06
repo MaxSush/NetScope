@@ -18,8 +18,10 @@ namespace netscope::ipc
 					return SerializeFlowUpdated(event.seq, e);
 				else if constexpr (std::is_same_v<T, processing::FlowClosedEvent>)
 					return SerializeFlowClosed(event.seq, e);
+				else if constexpr (std::is_same_v<T, processing::ProcessDiscoveredEvent>)
+					return SerializeProcessEvent(event.seq, ProcessChangeType::CREATED, e.processInfo);
 				else if constexpr (std::is_same_v<T, processing::ProcessClosedEvent>)
-					return SerializeProcessClosed(event.seq, e);
+					return SerializeProcessEvent(event.seq, ProcessChangeType::CLOSED, e.processInfo);
 				else
 					return {};
 			}, event.event);
@@ -121,16 +123,18 @@ namespace netscope::ipc
 		return w.TakeData();
 	}
 
-	std::vector<uint8_t> IpcMapper::SerializeProcessClosed(uint64_t seq, const processing::ProcessClosedEvent& event) const
+	std::vector<uint8_t> IpcMapper::SerializeProcessEvent(uint64_t seq, uint8_t changeType, const process::ProcessInfo& info) const
 	{
 		ByteWriter w;
 		w.WriteU64(seq);
-		w.WriteU8(ProcessChangeType::CLOSED);
-		w.WriteU32(event.processInfo.pid);
-		w.WriteU64(event.processInfo.start_time);
-		w.WriteU64(event.processInfo.end_time.value_or(0));
-		w.WriteString(event.processInfo.name);
-		w.WriteString(event.processInfo.exe_path);
+		w.WriteU8(changeType);
+		w.WriteU32(info.pid);
+		w.WriteU64(info.start_time);
+		w.WriteU64(info.end_time.value_or(0));
+		w.WriteU32(info.parent_pid);
+		w.WriteU64(info.parent_start_time);
+		w.WriteString(info.name);
+		w.WriteString(info.exe_path);
 		w.PrependFrameHeader(FrameType::PROCESS_EVENT);
 		return w.TakeData();
 	}

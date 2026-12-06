@@ -159,6 +159,7 @@ namespace netscope::storage
 		DatabaseResult Persist(BatchOverlay& overlay, const processing::FlowCreatedEvent& event);
 		DatabaseResult Persist(BatchOverlay& overlay, const processing::FlowUpdatedEvent& event);
 		DatabaseResult Persist(BatchOverlay& overlay, const processing::FlowClosedEvent& event);
+		DatabaseResult Persist(BatchOverlay& overlay, const processing::ProcessDiscoveredEvent& event);
 		DatabaseResult Persist(BatchOverlay& overlay, const processing::ProcessClosedEvent& event);
 
 		std::optional<std::string> ResolveHostname(const flow::IPAddress& ip);

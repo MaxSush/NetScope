@@ -229,12 +229,20 @@ namespace netscope::storage
 			return;
 		}
 
-		// 4. Purge orphaned closed processes
+		// 4. Purge orphaned closed processes (preserve closed parents still referenced by retained children)
 		constexpr auto PurgeOrphanSql = R"sql(
-   			DELETE FROM processes
-   			WHERE process_id NOT IN (SELECT DISTINCT process_id FROM flows)
-   			  AND end_time IS NOT NULL;
-   		)sql";
+			DELETE FROM processes
+			WHERE end_time IS NOT NULL
+			  AND NOT EXISTS (
+			      SELECT 1 FROM flows
+			      WHERE flows.process_id = processes.process_id
+			  )
+			  AND NOT EXISTS (
+			      SELECT 1 FROM processes AS child
+			      WHERE child.parent_pid = processes.pid
+			        AND child.parent_start_time = processes.start_time
+			  );
+		)sql";
 		res = m_db.Execute(PurgeOrphanSql);
 		if (!res)
 		{
@@ -451,6 +459,10 @@ namespace netscope::storage
 								entry.state = FlowBatchState::CLOSED;
 							}
 						}
+					}
+					else if constexpr (std::is_same_v<T, processing::ProcessDiscoveredEvent>)
+					{
+						optimized.push_back(seqEvent);
 					}
 					else if constexpr (std::is_same_v<T, processing::ProcessClosedEvent>)
 					{
@@ -798,6 +810,26 @@ namespace netscope::storage
 
 		overlay.statsChanges[event.flowSnapshot.key] = std::nullopt;
 		overlay.flowProcessChanges[event.flowSnapshot.flow_id] = std::nullopt;
+		return DatabaseResult::Ok();
+	}
+
+	DatabaseResult PersistenceService::Persist(BatchOverlay& overlay, const processing::ProcessDiscoveredEvent& event)
+	{
+		auto res = m_processRepository.Upsert(event.processInfo);
+		if (!res)
+		{
+			return res;
+		}
+
+		int64_t processId = ResolveProcessId(overlay, event.processInfo);
+		if (processId == -1)
+		{
+			return DatabaseResult::Failure(
+				DatabaseStatus::FAILED, DatabaseError::UNKNOWN,
+				"Failed to resolve process_id for discovered process");
+		}
+
+		overlay.pidFallbackChanges[event.processInfo.pid] = processId;
 		return DatabaseResult::Ok();
 	}
 

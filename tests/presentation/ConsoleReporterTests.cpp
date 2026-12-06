@@ -31,10 +31,11 @@ namespace
 	class DummyTracker : public IBpfTracker
 	{
 	public:
-		void TrackPid(uint32_t pid) const override
+		bool TrackPid(uint32_t pid) const override
 		{
 			std::lock_guard lock(m_mtx);
 			m_tracked.push_back(pid);
+			return true;
 		}
 
 		void UntrackPid(uint32_t pid) const override

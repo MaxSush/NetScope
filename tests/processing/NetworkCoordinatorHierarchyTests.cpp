@@ -1,0 +1,284 @@
+#include <gtest/gtest.h>
+
+#include <ProcessManager.h>
+#include <activity/DomainEvent.h>
+#include <config/Config.h>
+#include <coordinator/NetworkCoordinator.h>
+#include <event/IOrderedEventSubscriber.h>
+#include <event/NetworkEvent.h>
+#include <manager/FlowManager.h>
+#include <model/FlowSnapshot.h>
+#include <pipeline/LifecycleContext.h>
+#include <pipeline/ProcessingContext.h>
+#include <pipeline/ProcessingPipeline.h>
+#include <tracker/IBpfTracker.h>
+
+#include <arpa/inet.h>
+
+#include <algorithm>
+#include <cstdint>
+#include <functional>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <unordered_map>
+#include <variant>
+#include <vector>
+
+namespace
+{
+	using namespace netscope;
+	using namespace netscope::processing;
+
+	class Stage2DummyTracker : public IBpfTracker
+	{
+	public:
+		bool TrackPid(uint32_t) const override { return true; }
+		void UntrackPid(uint32_t) const override {}
+	};
+
+	class RecordingSubscriber : public core::IOrderedEventSubscriber
+	{
+	public:
+		void OnOrderedEvent(const SequencedEvent& event) override
+		{
+			std::lock_guard lock(m_mutex);
+			m_events.push_back(event);
+		}
+
+		std::vector<SequencedEvent> TakeEvents()
+		{
+			std::lock_guard lock(m_mutex);
+			std::vector<SequencedEvent> out = std::move(m_events);
+			m_events.clear();
+			return out;
+		}
+
+	private:
+		std::mutex m_mutex;
+		std::vector<SequencedEvent> m_events;
+	};
+
+	struct FakeProcNode
+	{
+		uint32_t pid = 0;
+		uint32_t ppid = 0;
+		uint64_t startTime = 0;
+		std::string comm;
+		std::string exePath;
+	};
+
+	process::ProcProbe MakeFakeProbe(std::unordered_map<uint32_t, FakeProcNode>& nodes, std::mutex& mtx)
+	{
+		process::ProcProbe probe{};
+		probe.readStat = [&](uint32_t pid) -> std::optional<process::ProcessStat>
+		{
+			std::lock_guard lock(mtx);
+			auto it = nodes.find(pid);
+			if (it == nodes.end()) return std::nullopt;
+			return process::ProcessStat{ it->second.pid, it->second.ppid, it->second.startTime };
+		};
+		probe.readComm = [&](uint32_t pid) -> std::optional<std::string>
+		{
+			std::lock_guard lock(mtx);
+			auto it = nodes.find(pid);
+			if (it == nodes.end()) return std::nullopt;
+			return it->second.comm;
+		};
+		probe.readExePath = [&](uint32_t pid) -> std::string
+		{
+			std::lock_guard lock(mtx);
+			auto it = nodes.find(pid);
+			if (it == nodes.end()) return {};
+			return it->second.exePath;
+		};
+		return probe;
+	}
+
+	flow::IPAddress MakeIPv4(const char* dotted)
+	{
+		uint32_t raw = 0;
+		EXPECT_EQ(inet_pton(AF_INET, dotted, &raw), 1);
+		return flow::IPAddress::IPv4(raw);
+	}
+
+	NetworkEvent MakePacketEvent(uint32_t pid, uint16_t srcPort, uint64_t bytes = 128)
+	{
+		NetworkEvent ev{};
+		ev.pid = pid;
+		ev.tid = pid;
+		ev.bytes = bytes;
+		ev.type = NetworkEventType::PACKET;
+		ev.protocol = flow::Protocol::TCP;
+		ev.direction = Direction::OUTGOING;
+		ev.family = flow::AddressFamily::IPv4;
+		ev.sourcePort = srcPort;
+		ev.destinationPort = 443;
+		ev.sourceAddress = MakeIPv4("10.0.0.2");
+		ev.destinationAddress = MakeIPv4("93.184.216.34");
+		ev.ifindex = 2;
+		return ev;
+	}
+
+	class NetworkCoordinatorHierarchyTest : public ::testing::Test
+	{
+	protected:
+		void SetUp() override
+		{
+			Config::Initialize(Config{});
+		}
+
+		void TearDown() override
+		{
+			Config::Initialize(Config{});
+		}
+	};
+
+	TEST_F(NetworkCoordinatorHierarchyTest, PublishesRootToChildDiscoveriesBeforeFlowCreatedAndAvoidsDuplicates)
+	{
+		std::mutex mtx;
+		std::unordered_map<uint32_t, FakeProcNode> world = {
+			{ 1000, { 1000, 1, 50, "systemd", "/usr/lib/systemd/systemd" } },
+			{ 5000, { 5000, 1000, 100, "spotify", "/usr/share/spotify/spotify" } },
+			{ 5050, { 5050, 5000, 200, "spotify", "/usr/share/spotify/spotify" } },
+			{ 5120, { 5120, 5050, 300, "spotify", "/usr/share/spotify/spotify" } },
+			{ 5145, { 5145, 5050, 350, "spotify", "/usr/share/spotify/spotify" } }
+		};
+
+		Stage2DummyTracker tracker;
+		process::ProcessManager procMgr(tracker, MakeFakeProbe(world, mtx));
+		flow::FlowManager flowMgr;
+		NetworkCoordinator coord;
+		RecordingSubscriber sub;
+		coord.SubscribeOrdered(sub);
+
+		ProcessingPipeline pipeline(coord);
+		pipeline.AddStage(procMgr);
+		pipeline.AddStage(flowMgr);
+
+		// 1. Child C (5120) discovers A (5000) -> B (5050) -> C (5120) then FlowCreated(5120)
+		pipeline.Process(MakePacketEvent(5120, 41001, 256));
+		auto evs1 = sub.TakeEvents();
+		ASSERT_EQ(evs1.size(), 4u);
+
+		EXPECT_EQ(evs1[0].seq, 1u);
+		ASSERT_TRUE(std::holds_alternative<ProcessDiscoveredEvent>(evs1[0].event));
+		EXPECT_EQ(std::get<ProcessDiscoveredEvent>(evs1[0].event).processInfo.pid, 5000u);
+		EXPECT_EQ(std::get<ProcessDiscoveredEvent>(evs1[0].event).processInfo.parent_pid, 0u);
+
+		EXPECT_EQ(evs1[1].seq, 2u);
+		ASSERT_TRUE(std::holds_alternative<ProcessDiscoveredEvent>(evs1[1].event));
+		EXPECT_EQ(std::get<ProcessDiscoveredEvent>(evs1[1].event).processInfo.pid, 5050u);
+		EXPECT_EQ(std::get<ProcessDiscoveredEvent>(evs1[1].event).processInfo.parent_pid, 5000u);
+
+		EXPECT_EQ(evs1[2].seq, 3u);
+		ASSERT_TRUE(std::holds_alternative<ProcessDiscoveredEvent>(evs1[2].event));
+		EXPECT_EQ(std::get<ProcessDiscoveredEvent>(evs1[2].event).processInfo.pid, 5120u);
+		EXPECT_EQ(std::get<ProcessDiscoveredEvent>(evs1[2].event).processInfo.parent_pid, 5050u);
+
+		EXPECT_EQ(evs1[3].seq, 4u);
+		ASSERT_TRUE(std::holds_alternative<FlowCreatedEvent>(evs1[3].event));
+		EXPECT_EQ(std::get<FlowCreatedEvent>(evs1[3].event).flowSnapshot.pid, 5120u);
+		EXPECT_EQ(std::get<FlowCreatedEvent>(evs1[3].event).process.pid, 5120u);
+		EXPECT_EQ(std::get<FlowCreatedEvent>(evs1[3].event).process.parent_pid, 5050u);
+
+		// 2. Second packet on 5120 emits ONLY FlowUpdated (no duplicate ProcessDiscovered)
+		pipeline.Process(MakePacketEvent(5120, 41001, 128));
+		auto evs2 = sub.TakeEvents();
+		ASSERT_EQ(evs2.size(), 1u);
+		EXPECT_EQ(evs2[0].seq, 5u);
+		ASSERT_TRUE(std::holds_alternative<FlowUpdatedEvent>(evs2[0].event));
+
+		// 3. Sibling 5145 under cached 5050 emits ONLY ProcessDiscovered(5145) + FlowCreated(5145)
+		pipeline.Process(MakePacketEvent(5145, 41002, 512));
+		auto evs3 = sub.TakeEvents();
+		ASSERT_EQ(evs3.size(), 2u);
+		EXPECT_EQ(evs3[0].seq, 6u);
+		ASSERT_TRUE(std::holds_alternative<ProcessDiscoveredEvent>(evs3[0].event));
+		EXPECT_EQ(std::get<ProcessDiscoveredEvent>(evs3[0].event).processInfo.pid, 5145u);
+		EXPECT_EQ(std::get<ProcessDiscoveredEvent>(evs3[0].event).processInfo.parent_pid, 5050u);
+
+		EXPECT_EQ(evs3[1].seq, 7u);
+		ASSERT_TRUE(std::holds_alternative<FlowCreatedEvent>(evs3[1].event));
+		EXPECT_EQ(std::get<FlowCreatedEvent>(evs3[1].event).flowSnapshot.pid, 5145u);
+
+		// 4. Silent ancestor 5000 later generates traffic -> no duplicate ProcessDiscovered(5000)
+		pipeline.Process(MakePacketEvent(5000, 41003, 64));
+		auto evs4 = sub.TakeEvents();
+		ASSERT_EQ(evs4.size(), 1u);
+		EXPECT_EQ(evs4[0].seq, 8u);
+		ASSERT_TRUE(std::holds_alternative<FlowCreatedEvent>(evs4[0].event));
+		EXPECT_EQ(std::get<FlowCreatedEvent>(evs4[0].event).flowSnapshot.pid, 5000u);
+	}
+
+	TEST_F(NetworkCoordinatorHierarchyTest, PublishesProcessDiscoveredBeforeFlowUpdatedAndFlowResumed)
+	{
+		NetworkCoordinator coord;
+		RecordingSubscriber sub;
+		coord.SubscribeOrdered(sub);
+
+		process::ProcessInfo parent{};
+		parent.pid = 7000;
+		parent.start_time = 100;
+		parent.name = "chrome";
+		parent.exe_path = "/opt/google/chrome/chrome";
+
+		process::ProcessInfo child{};
+		child.pid = 7010;
+		child.start_time = 200;
+		child.parent_pid = 7000;
+		child.parent_start_time = 100;
+		child.name = "chrome";
+		child.exe_path = "/opt/google/chrome/chrome";
+
+		// Verify FlowChange::UPDATED case
+		{
+			NetworkEvent ev = MakePacketEvent(7010, 42001, 100);
+			flow::FlowSnapshot snap(ev);
+			snap.flow_id = 1;
+			snap.key = flow::FlowKey::Create(snap.source, snap.destination, snap.protocol);
+			snap.state = flow::FlowState::ACTIVE;
+
+			ProcessingContext ctx(ev);
+			ctx.newlyDiscoveredAncestors = { parent };
+			ctx.process = process::ProcessResult{ std::cref(child), process::ProcessChange::STARTED };
+			ctx.flow = flow::FlowResult{ snap, flow::FlowChange::UPDATED };
+			coord.Coordinate(ctx);
+
+			auto evs = sub.TakeEvents();
+			ASSERT_EQ(evs.size(), 3u);
+			ASSERT_TRUE(std::holds_alternative<ProcessDiscoveredEvent>(evs[0].event));
+			EXPECT_EQ(std::get<ProcessDiscoveredEvent>(evs[0].event).processInfo.pid, 7000u);
+			ASSERT_TRUE(std::holds_alternative<ProcessDiscoveredEvent>(evs[1].event));
+			EXPECT_EQ(std::get<ProcessDiscoveredEvent>(evs[1].event).processInfo.pid, 7010u);
+			ASSERT_TRUE(std::holds_alternative<FlowUpdatedEvent>(evs[2].event));
+			EXPECT_LT(evs[0].seq, evs[1].seq);
+			EXPECT_LT(evs[1].seq, evs[2].seq);
+		}
+
+		// Verify FlowChange::RESUMED case
+		{
+			NetworkEvent ev = MakePacketEvent(7010, 42002, 200);
+			flow::FlowSnapshot snap(ev);
+			snap.flow_id = 2;
+			snap.key = flow::FlowKey::Create(snap.source, snap.destination, snap.protocol);
+			snap.state = flow::FlowState::ACTIVE;
+
+			ProcessingContext ctx(ev);
+			ctx.newlyDiscoveredAncestors = { parent };
+			ctx.process = process::ProcessResult{ std::cref(child), process::ProcessChange::STARTED };
+			ctx.flow = flow::FlowResult{ snap, flow::FlowChange::RESUMED };
+			coord.Coordinate(ctx);
+
+			auto evs = sub.TakeEvents();
+			ASSERT_EQ(evs.size(), 3u);
+			ASSERT_TRUE(std::holds_alternative<ProcessDiscoveredEvent>(evs[0].event));
+			EXPECT_EQ(std::get<ProcessDiscoveredEvent>(evs[0].event).processInfo.pid, 7000u);
+			ASSERT_TRUE(std::holds_alternative<ProcessDiscoveredEvent>(evs[1].event));
+			EXPECT_EQ(std::get<ProcessDiscoveredEvent>(evs[1].event).processInfo.pid, 7010u);
+			ASSERT_TRUE(std::holds_alternative<FlowUpdatedEvent>(evs[2].event));
+			EXPECT_LT(evs[0].seq, evs[1].seq);
+			EXPECT_LT(evs[1].seq, evs[2].seq);
+		}
+	}
+}

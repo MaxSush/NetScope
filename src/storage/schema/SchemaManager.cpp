@@ -71,6 +71,15 @@ namespace netscope::storage
 			}
 		}
 
+		if (currentVersion < 4)
+		{
+			result = MigrateToV4(db);
+			if (!result)
+			{
+				return result;
+			}
+		}
+
 		return DatabaseResult::Ok();
 	}
 
@@ -546,6 +555,88 @@ namespace netscope::storage
 					strftime('%s','now') * 1000);
 		)sql";
 		if (!(res = db.Execute(InsertV3Sql))) return fail(res);
+
+		res = db.Commit();
+		if (!res) return fail(res);
+		return DatabaseResult::Ok();
+	}
+
+	DatabaseResult SchemaManager::MigrateToV4(IDatabase& db)
+	{
+		auto res = db.BeginTransaction();
+		if (!res)
+		{
+			return res;
+		}
+
+		auto fail = [&db](const DatabaseResult& err)
+			{
+				db.Rollback();
+				return err;
+			};
+
+		bool hasParentPid = false;
+		bool hasParentStartTime = false;
+
+		{
+			std::unique_ptr<Statement> stmt;
+			if (!(res = db.Prepare("PRAGMA table_info(processes);", stmt)))
+			{
+				return fail(res);
+			}
+
+			StepResult step = StepResult::DONE;
+			while ((step = stmt->Execute()) == StepResult::ROW)
+			{
+				std::string colName = stmt->GetText(1);
+				if (colName == "parent_pid")
+				{
+					hasParentPid = true;
+				}
+				else if (colName == "parent_start_time")
+				{
+					hasParentStartTime = true;
+				}
+			}
+			stmt.reset();
+
+			if (step == StepResult::ERROR)
+			{
+				return fail(DatabaseResult::Failure(
+					DatabaseStatus::FAILED,
+					DatabaseError::STEP_FAILED,
+					"Failed inspecting processes columns for v4 migration"));
+			}
+		}
+
+		if (!hasParentPid)
+		{
+			if (!(res = db.Execute("ALTER TABLE processes ADD COLUMN parent_pid INTEGER DEFAULT NULL;")))
+			{
+				return fail(res);
+			}
+		}
+
+		if (!hasParentStartTime)
+		{
+			if (!(res = db.Execute("ALTER TABLE processes ADD COLUMN parent_start_time INTEGER DEFAULT NULL;")))
+			{
+				return fail(res);
+			}
+		}
+
+		constexpr auto ParentIndexSql = R"sql(
+			CREATE INDEX IF NOT EXISTS idx_processes_parent_identity
+				ON processes(parent_pid, parent_start_time);
+		)sql";
+		if (!(res = db.Execute(ParentIndexSql))) return fail(res);
+
+		constexpr auto InsertV4Sql = R"sql(
+			INSERT OR IGNORE INTO schema_version (version, description, applied_at)
+			VALUES (4, 'Add process hierarchy parent identity (parent_pid, parent_start_time)',
+					strftime('%s','now') * 1000);
+		)sql";
+		if (!(res = db.Execute(InsertV4Sql))) return fail(res);
 
 		res = db.Commit();
 		if (!res) return fail(res);

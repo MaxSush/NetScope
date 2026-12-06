@@ -4,6 +4,7 @@
 #include <model/ProcessResult.h>
 
 #include <optional>
+#include <vector>
 
 namespace netscope::processing
 {
@@ -24,6 +25,7 @@ namespace netscope::processing
 		std::vector<flow::FlowResult> closedFlows;
 
 		std::optional<process::ProcessResult> process;
+		std::vector<process::ProcessInfo> newlyDiscoveredAncestors;
 
 		bool drop = false;
 	};

@@ -10,7 +10,7 @@ namespace netscope::storage
 	class SchemaManager
 	{
 	public:
-		static constexpr uint16_t CURRENT_DB_SCHEMA_VERSION = 3;
+		static constexpr uint16_t CURRENT_DB_SCHEMA_VERSION = 4;
 
 		DatabaseResult Initialize(IDatabase& db);
 		Expected<uint16_t, DatabaseResult> GetCurrentVersion(IDatabase& db);
@@ -20,5 +20,6 @@ namespace netscope::storage
 		DatabaseResult MigrateToV1(IDatabase& db);
 		DatabaseResult MigrateToV2(IDatabase& db);
 		DatabaseResult MigrateToV3(IDatabase& db);
+		DatabaseResult MigrateToV4(IDatabase& db);
 	};
 }

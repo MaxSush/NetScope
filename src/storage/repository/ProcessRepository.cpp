@@ -14,6 +14,16 @@ namespace netscope::storage
 
 	DatabaseResult ProcessRepository::Upsert(const process::ProcessInfo& process)
 	{
+		const bool hasParentPid = (process.parent_pid != 0);
+		const bool hasParentStart = (process.parent_start_time != 0);
+		if (hasParentPid != hasParentStart)
+		{
+			return DatabaseResult::Failure(
+				DatabaseStatus::FAILED,
+				DatabaseError::BIND_FAILED,
+				"Invalid parent identity: parent_pid and parent_start_time must both be zero or both non-zero");
+		}
+
 		constexpr auto UpsertSql = R"sql(
 			INSERT INTO processes
 			(
@@ -21,17 +31,21 @@ namespace netscope::storage
 				start_time,
 				end_time,
 				name,
-				exe_path
+				exe_path,
+				parent_pid,
+				parent_start_time
 			)
 			VALUES
 			(
-				?, ?, ?, ?, ?
+				?, ?, ?, ?, ?, ?, ?
 			)
 			ON CONFLICT(pid, start_time)
 			DO UPDATE SET
 				end_time = excluded.end_time,
 				name = excluded.name,
-				exe_path = excluded.exe_path;
+				exe_path = excluded.exe_path,
+				parent_pid = COALESCE(processes.parent_pid, excluded.parent_pid),
+				parent_start_time = COALESCE(processes.parent_start_time, excluded.parent_start_time);
 		)sql";
 
 		std::unique_ptr<Statement> statement;
@@ -69,6 +83,14 @@ namespace netscope::storage
 		if (!result)
 			return result;
 
+		result = hasParentPid ? statement->Bind(6, process.parent_pid) : statement->BindNull(6);
+		if (!result)
+			return result;
+
+		result = hasParentStart ? statement->Bind(7, process.parent_start_time) : statement->BindNull(7);
+		if (!result)
+			return result;
+
 		if (statement->Execute() != StepResult::DONE)
 		{
 			return DatabaseResult::Failure(DatabaseStatus::FAILED, DatabaseError::STEP_FAILED, "Sql Step execution Failed.");
@@ -84,7 +106,9 @@ namespace netscope::storage
 				start_time,
 				end_time,
 				name,
-				exe_path
+				exe_path,
+				parent_pid,
+				parent_start_time
 			FROM processes
 			WHERE pid = ?
 			AND start_time = ?;
@@ -128,6 +152,8 @@ namespace netscope::storage
 		}
 		process.name = statement->GetText(3);
 		process.exe_path = statement->GetText(4);
+		process.parent_pid = statement->IsNull(5) ? 0u : statement->GetInt32(5);
+		process.parent_start_time = statement->IsNull(6) ? 0ULL : statement->GetInt64(6);
 
 		return process;
 	}
@@ -179,7 +205,7 @@ namespace netscope::storage
 	Expected<std::vector<OpenProcessRecord>, DatabaseResult> ProcessRepository::GetOpenProcesses()
 	{
 		constexpr auto Sql = R"sql(
-			SELECT process_id, pid, start_time, name, exe_path
+			SELECT process_id, pid, start_time, name, exe_path, parent_pid, parent_start_time
 			FROM processes
 			WHERE end_time IS NULL;
 		)sql";
@@ -201,6 +227,8 @@ namespace netscope::storage
 			rec.info.start_time = statement->GetInt64(2);
 			rec.info.name = statement->GetText(3);
 			rec.info.exe_path = statement->GetText(4);
+			rec.info.parent_pid = statement->IsNull(5) ? 0u : statement->GetInt32(5);
+			rec.info.parent_start_time = statement->IsNull(6) ? 0ULL : statement->GetInt64(6);
 			records.push_back(std::move(rec));
 		}
 

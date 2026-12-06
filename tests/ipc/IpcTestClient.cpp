@@ -240,15 +240,19 @@ namespace
 			auto pid = r.ReadU32();
 			auto startTime = r.ReadU64();
 			auto endTime = r.ReadU64();
+			auto parentPid = r.ReadU32();
+			auto parentStartTime = r.ReadU64();
 			auto name = r.ReadString();
 			auto exe = r.ReadString();
 
-			if (!seq || !change || !pid || !startTime || !endTime || !name || !exe || r.Remaining() != 0)
+			if (!seq || !change || !pid || !startTime || !endTime ||
+				!parentPid || !parentStartTime || !name || !exe || r.Remaining() != 0)
 			{
 				std::cerr << "[FAIL] Malformed PROCESS_EVENT (remaining=" << r.Remaining() << ")\n";
 				return std::nullopt;
 			}
-			std::cout << "  PROCESS_EVENT seq=" << *seq << " pid=" << *pid << " name=" << *name << "\n";
+			std::cout << "  PROCESS_EVENT seq=" << *seq << " type=" << int(*change)
+				<< " pid=" << *pid << " ppid=" << *parentPid << " name=" << *name << "\n";
 			return *seq;
 		}
 

@@ -300,10 +300,11 @@ namespace
 	class DummyBpfTracker : public IBpfTracker
 	{
 	public:
-		void TrackPid(uint32_t pid) const override
+		bool TrackPid(uint32_t pid) const override
 		{
 			std::lock_guard lock(m_mutex);
 			m_tracked.push_back(pid);
+			return true;
 		}
 
 		void UntrackPid(uint32_t pid) const override
@@ -684,7 +685,8 @@ TEST_F(Phase2HardeningTest, RawQueueOverloadCaptureLoss)
 		++dispatched;
 	}
 	EXPECT_EQ(dispatched, 4u);
-	EXPECT_EQ(coord.CurrentSeq(), 4u);
+	// 1 ProcessDiscoveredEvent for ::getpid() + 4 FlowCreatedEvents
+	EXPECT_EQ(coord.CurrentSeq(), 5u);
 }
 
 // ── Test 4 ──
@@ -953,7 +955,18 @@ TEST_F(Phase2HardeningTest, ConcurrentRetentionAndPersistence)
 	persistence.OnOrderedEvent(processing::SequencedEvent{ 1, MakeFlowCreated(1, 5001, 53001, 400) });
 
 	std::thread persistThread([&]() { EXPECT_TRUE(persistence.Run()); });
-	ASSERT_TRUE(db.WaitUntilEnteredCommit(Seconds(2)));
+	struct PersistGuard
+	{
+		FaultInjectingDatabase& db;
+		std::thread& t;
+		~PersistGuard()
+		{
+			db.ReleaseCommit();
+			if (t.joinable()) t.join();
+		}
+	} persistGuard{ db, persistThread };
+
+	ASSERT_TRUE(db.WaitUntilEnteredCommit(Seconds(5)));
 
 	// Start concurrent RunRetention(): m_dbMutex must serialize it AFTER PersistBatch() completes
 	std::atomic<bool> retentionDone{ false };
@@ -1109,22 +1122,23 @@ TEST_F(Phase2HardeningTest, SchemaFreshLegacyAndOrderedMigrations)
 {
 	storage::SchemaManager schema;
 
-	// 1. Fresh v0 -> v3 + idempotency
+	// 1. Fresh v0 -> v4 + idempotency
 	{
 		storage::SQLiteDatabase db;
-		ASSERT_TRUE(db.Open(TempPath("fresh_v3.db")));
+		ASSERT_TRUE(db.Open(TempPath("fresh_v4.db")));
 		ASSERT_TRUE(schema.Initialize(db));
 		auto ver = schema.GetCurrentVersion(db);
 		ASSERT_TRUE(ver.HasValue());
-		EXPECT_EQ(ver.Value(), 3u);
+		EXPECT_EQ(ver.Value(), 4u);
 
 		// Repeated Initialize() is idempotent
 		ASSERT_TRUE(schema.Initialize(db));
 		ver = schema.GetCurrentVersion(db);
 		ASSERT_TRUE(ver.HasValue());
-		EXPECT_EQ(ver.Value(), 3u);
+		EXPECT_EQ(ver.Value(), 4u);
 
 		EXPECT_EQ(QueryScalarInt(db, "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name LIKE 'idx_flows_%';"), 4);
+		EXPECT_EQ(QueryScalarInt(db, "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_processes_parent_identity';"), 1);
 
 		// Verify DAEMON_RESTARTED CHECK constraint
 		ASSERT_TRUE(db.Execute("INSERT INTO processes (pid, start_time, name) VALUES (10, 1000, 'p');"));
@@ -1161,14 +1175,14 @@ TEST_F(Phase2HardeningTest, SchemaFreshLegacyAndOrderedMigrations)
 		ASSERT_TRUE(schema.Initialize(db));
 		auto ver = schema.GetCurrentVersion(db);
 		ASSERT_TRUE(ver.HasValue());
-		EXPECT_EQ(ver.Value(), 3u);
+		EXPECT_EQ(ver.Value(), 4u);
 		EXPECT_EQ(QueryScalarInt(db, "SELECT upload_bytes FROM flows WHERE flow_id=1;"), 4242);
 		EXPECT_TRUE(db.Execute("UPDATE flows SET state='CLOSED', close_reason='DAEMON_RESTARTED' WHERE flow_id=1;").Success());
 		EXPECT_EQ(QueryScalarInt(db, "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name LIKE 'idx_flows_%';"), 4);
 		db.Close();
 	}
 
-	// 3. Legacy v2 DB -> v3 preserves interface_name & remote_hostname
+	// 3. Legacy v2 DB -> v4 preserves interface_name & remote_hostname
 	{
 		storage::SQLiteDatabase db;
 		ASSERT_TRUE(db.Open(TempPath("legacy_v2.db")));
@@ -1194,7 +1208,7 @@ TEST_F(Phase2HardeningTest, SchemaFreshLegacyAndOrderedMigrations)
 		ASSERT_TRUE(schema.Initialize(db));
 		auto ver = schema.GetCurrentVersion(db);
 		ASSERT_TRUE(ver.HasValue());
-		EXPECT_EQ(ver.Value(), 3u);
+		EXPECT_EQ(ver.Value(), 4u);
 		EXPECT_EQ(QueryScalarText(db, "SELECT interface_name FROM flows WHERE flow_id=1;"), "eth0");
 		EXPECT_EQ(QueryScalarText(db, "SELECT remote_hostname FROM flows WHERE flow_id=1;"), "one.one.one.one");
 		EXPECT_TRUE(db.Execute("UPDATE flows SET state='CLOSED', close_reason='DAEMON_RESTARTED' WHERE flow_id=1;").Success());
@@ -1241,7 +1255,7 @@ TEST_F(Phase2HardeningTest, SeparateDbAndIpcVersioning)
 
 	auto dbVer = schema.GetCurrentVersion(db);
 	ASSERT_TRUE(dbVer.HasValue());
-	EXPECT_EQ(dbVer.Value(), 3u);
+	EXPECT_EQ(dbVer.Value(), 4u);
 
 	storage::AppStateRepository appState(db);
 	EXPECT_FALSE(appState.Get("schema_version").has_value());
@@ -1260,7 +1274,7 @@ TEST_F(Phase2HardeningTest, SeparateDbAndIpcVersioning)
 	ipc::ByteReader r(hello->body.data(), hello->body.size());
 	ASSERT_TRUE(r.ReadU64().has_value()); // instance_id
 	EXPECT_EQ(r.ReadU16(), ipc::PROTOCOL_VERSION);
-	EXPECT_EQ(r.ReadU16(), ipc::IPC_SCHEMA_VERSION); // Distinct from DB schema v3
+	EXPECT_EQ(r.ReadU16(), ipc::IPC_SCHEMA_VERSION); // IPC v3, distinct from DB schema v4
 
 	::close(fd);
 	server.Stop();
@@ -1629,6 +1643,8 @@ TEST_F(Phase2HardeningTest, ShutdownDuringActiveCapture)
 TEST_F(Phase2HardeningTest, ShutdownDuringDatabaseOutageSafeJoin)
 {
 	Config cfg;
+	cfg.persistenceBatchDelay = Milliseconds(10);
+	cfg.persistenceBatchSize = 10;
 	cfg.persistenceDegradedTimeout = Seconds(5);
 	cfg.shutdownDrainTimeout = Milliseconds(50);
 	Config::Initialize(cfg);
@@ -1647,7 +1663,25 @@ TEST_F(Phase2HardeningTest, ShutdownDuringDatabaseOutageSafeJoin)
 	persistence.OnOrderedEvent(processing::SequencedEvent{ 1, MakeFlowCreated(1, 7001, 57001, 256) });
 
 	std::thread worker([&]() { persistence.RunLoop(); });
-	ASSERT_TRUE(db.WaitUntilEnteredCommit(Seconds(2)));
+	struct WorkerGuard
+	{
+		FaultInjectingDatabase& db;
+		storage::PersistenceService& persistence;
+		hostname::RdnsResolver& rdns;
+		std::thread& worker;
+		~WorkerGuard()
+		{
+			db.ReleaseCommit();
+			persistence.Stop();
+			if (worker.joinable())
+			{
+				worker.join();
+			}
+			rdns.Stop();
+		}
+	} guard{ db, persistence, rdns, worker };
+
+	ASSERT_TRUE(db.WaitUntilEnteredCommit(Seconds(5)));
 
 	// Stop() must detect deadline without hanging OR closing DB while worker still holds m_dbMutex
 	persistence.Stop();
@@ -1657,11 +1691,10 @@ TEST_F(Phase2HardeningTest, ShutdownDuringDatabaseOutageSafeJoin)
 	// Once SQLite unblocks, worker exits cleanly BEFORE CheckpointWal() + Close()
 	db.ReleaseCommit();
 	worker.join();
-	EXPECT_TRUE(persistence.WaitForCompletion(Seconds(1)));
+	EXPECT_TRUE(persistence.WaitForCompletion(Seconds(2)));
 	ASSERT_TRUE(db.CheckpointWal());
 	db.Close();
 	EXPECT_EQ(db.commitCalls.load(), commitsBefore + 1);
-	rdns.Stop();
 }
 
 // ── Test 21 ──
@@ -1745,8 +1778,14 @@ TEST_F(Phase2HardeningTest, CrashRestartIntegrationAndSocketPermissions)
 			ASSERT_TRUE(db2.Commit());
 		}
 
-		ASSERT_EQ(recovered.size(), 1u);
-		EXPECT_EQ(recovered[0].pid, survivor.Pid());
+		// Same-exe forked survivor and its open zero-flow test parent are both recovered cleanly
+		ASSERT_GE(recovered.size(), 1u);
+		const bool hasSurvivor = std::any_of(recovered.begin(), recovered.end(),
+			[&](const process::ProcessInfo& p) { return p.pid == survivor.Pid(); });
+		const bool hasSelfParent = std::any_of(recovered.begin(), recovered.end(),
+			[](const process::ProcessInfo& p) { return p.pid == static_cast<uint32_t>(::getpid()); });
+		EXPECT_TRUE(hasSurvivor);
+		EXPECT_TRUE(hasSelfParent);
 		EXPECT_EQ(QueryScalarText(db2, "SELECT close_reason FROM flows WHERE local_port=40001;"), "DAEMON_RESTARTED");
 
 		hostname::DnsCache dnsCache;

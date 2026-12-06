@@ -54,12 +54,13 @@ namespace netscope::ipc
 			{
 				LOG_WARN("IPC event queue overflow started at seq={}", event.seq);
 			}
-			if (m_wakeupFd != -1)
-			{
-				uint64_t one = 1;
-				ssize_t r = write(m_wakeupFd, &one, sizeof(one));
-				(void)r;
-			}
+		}
+
+		if (m_wakeupFd != -1 && !m_wakeupPending.exchange(true, std::memory_order_acq_rel))
+		{
+			uint64_t one = 1;
+			ssize_t r = write(m_wakeupFd, &one, sizeof(one));
+			(void)r;
 		}
 	}
 
@@ -661,6 +662,9 @@ namespace netscope::ipc
 
 	void IpcStreamServer::ProcessQueuedEvents()
 	{
+		// Clear pending flag BEFORE draining so concurrent producers cannot miss a wakeup.
+		m_wakeupPending.store(false, std::memory_order_release);
+
 		// Check overflow first
 		bool overflow = m_overflowFlag.exchange(false, std::memory_order_acq_rel);
 		if (overflow)
@@ -674,6 +678,10 @@ namespace netscope::ipc
 			{
 				auto serialized = m_mapper.Serialize(*evt);
 				m_processedSeq = evt->seq;
+				if (serialized.empty())
+				{
+					continue;
+				}
 				m_replayBuffer.Push(SerializedFrame{ evt->seq, std::move(serialized) });
 			}
 			return;
@@ -685,6 +693,10 @@ namespace netscope::ipc
 			auto serialized = m_mapper.Serialize(*evt);
 			uint64_t seq = evt->seq;
 			m_processedSeq = seq;
+			if (serialized.empty())
+			{
+				continue;
+			}
 
 			// Push to replay buffer (retains for future client replays)
 			m_replayBuffer.Push(SerializedFrame{ seq, serialized });

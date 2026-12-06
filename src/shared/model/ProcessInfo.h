@@ -13,5 +13,8 @@ namespace netscope::process
 		std::optional<int64_t> end_time;
 		std::string name;
 		std::string exe_path;
+		// Accepted NetScope hierarchy parent ((0, 0) when root or boundary stopped).
+		uint32_t parent_pid = 0;
+		uint64_t parent_start_time = 0;
 	};
 }

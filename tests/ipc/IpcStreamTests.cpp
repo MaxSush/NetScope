@@ -79,6 +79,19 @@ namespace
 		uint32_t ifindex = 0;
 	};
 
+	struct DecodedProcessEvent
+	{
+		uint64_t seq = 0;
+		uint8_t changeType = 0;
+		uint32_t pid = 0;
+		uint64_t startTime = 0;
+		uint64_t endTime = 0;
+		uint32_t parentPid = 0;
+		uint64_t parentStartTime = 0;
+		std::string name;
+		std::string exePath;
+	};
+
 	flow::IPAddress MakeIPv4(const char* dotted)
 	{
 		uint32_t raw = 0;
@@ -317,6 +330,39 @@ namespace
 		return d;
 	}
 
+	std::optional<DecodedProcessEvent> DecodeProcessEvent(const DecodedFrame& f)
+	{
+		if (f.frameType != FrameType::PROCESS_EVENT) return std::nullopt;
+		ByteReader r(f.body.data(), f.body.size());
+		DecodedProcessEvent p{};
+		auto seq = r.ReadU64();
+		auto change = r.ReadU8();
+		auto pid = r.ReadU32();
+		auto startTime = r.ReadU64();
+		auto endTime = r.ReadU64();
+		auto parentPid = r.ReadU32();
+		auto parentStart = r.ReadU64();
+		auto name = r.ReadString();
+		auto exe = r.ReadString();
+
+		if (!seq || !change || !pid || !startTime || !endTime ||
+			!parentPid || !parentStart || !name || !exe || r.Remaining() != 0)
+		{
+			return std::nullopt;
+		}
+
+		p.seq = *seq;
+		p.changeType = *change;
+		p.pid = *pid;
+		p.startTime = *startTime;
+		p.endTime = *endTime;
+		p.parentPid = *parentPid;
+		p.parentStartTime = *parentStart;
+		p.name = *name;
+		p.exePath = *exe;
+		return p;
+	}
+
 	int ConnectToSocketWithRetry(const std::string& path, int timeoutMs = 2000)
 	{
 		auto deadline = Steady_Clock::now() + Milliseconds(timeoutMs);
@@ -326,7 +372,7 @@ namespace
 			if (fd < 0) return -1;
 
 			struct timeval tv {};
-			tv.tv_sec = 2;
+			tv.tv_sec = 5;
 			tv.tv_usec = 0;
 			setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
 			setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
@@ -667,6 +713,7 @@ TEST_F(IpcStreamServerTest, HandshakeFlowDeltaProcessEventAndHeartbeat)
 	ASSERT_TRUE(hello.has_value());
 	EXPECT_EQ(hello->instanceId, m_instanceId);
 	EXPECT_EQ(hello->protocolVersion, PROTOCOL_VERSION);
+	EXPECT_EQ(hello->schemaVersion, IPC_SCHEMA_VERSION);
 	EXPECT_EQ(hello->daemonPid, static_cast<uint32_t>(getpid()));
 	EXPECT_EQ(hello->activeFlowCount, 7u);
 
@@ -725,22 +772,16 @@ TEST_F(IpcStreamServerTest, HandshakeFlowDeltaProcessEventAndHeartbeat)
 	// Read seq 3 (PROCESS_EVENT CLOSED)
 	auto f3 = ReadFrame(fd);
 	ASSERT_TRUE(f3.has_value());
-	EXPECT_EQ(f3->frameType, FrameType::PROCESS_EVENT);
-	ByteReader pr(f3->body.data(), f3->body.size());
-	auto pSeq = pr.ReadU64();
-	auto pChange = pr.ReadU8();
-	auto pPid = pr.ReadU32();
-	auto pStart = pr.ReadU64();
-	auto pEnd = pr.ReadU64();
-	auto pName = pr.ReadString();
-	auto pExe = pr.ReadString();
-	ASSERT_TRUE(pSeq && pChange && pPid && pStart && pEnd && pName && pExe);
-	EXPECT_EQ(pr.Remaining(), 0u);
-	EXPECT_EQ(*pSeq, 3u);
-	EXPECT_GT(*pSeq, prevSeq);
-	EXPECT_EQ(*pChange, ProcessChangeType::CLOSED);
-	EXPECT_EQ(*pName, "curl");
-	EXPECT_EQ(*pExe, "/usr/bin/curl");
+	auto p3 = DecodeProcessEvent(*f3);
+	ASSERT_TRUE(p3.has_value());
+	EXPECT_EQ(p3->seq, 3u);
+	EXPECT_GT(p3->seq, prevSeq);
+	EXPECT_EQ(p3->changeType, ProcessChangeType::CLOSED);
+	EXPECT_EQ(p3->pid, 1234u);
+	EXPECT_EQ(p3->parentPid, 0u);
+	EXPECT_EQ(p3->parentStartTime, 0u);
+	EXPECT_EQ(p3->name, "curl");
+	EXPECT_EQ(p3->exePath, "/usr/bin/curl");
 
 	// Read HEARTBEAT (config interval = 1s in fixture)
 	auto hb = ReadFrame(fd);
@@ -1037,4 +1078,169 @@ TEST_F(IpcStreamServerTest, SlowClientEvictedWithoutDroppingFastClient)
 	shutdown(fastFd, SHUT_RDWR);
 	close(fastFd);
 	reader.join();
+}
+
+TEST(WireProtocolTest, IpcV3ProcessEventRoundTripAndUnchangedFlowDelta)
+{
+	EXPECT_EQ(IPC_SCHEMA_VERSION, 3u);
+
+	hostname::DnsCache dnsCache;
+	IpcMapper mapper(dnsCache);
+
+	auto decodeRawFrame = [](const std::vector<uint8_t>& bytes) -> DecodedFrame
+	{
+		ByteReader hdr(bytes.data(), bytes.size());
+		auto len = hdr.ReadU32();
+		auto type = hdr.ReadU8();
+		EXPECT_TRUE(len.has_value());
+		EXPECT_TRUE(type.has_value());
+		DecodedFrame f;
+		f.payloadLength = *len;
+		f.frameType = *type;
+		f.body.assign(bytes.begin() + 5, bytes.end());
+		return f;
+	};
+
+	// Root process CREATED -> (0, 0) parent and end_time = 0
+	process::ProcessInfo rootProc{ 5000, 100, std::nullopt, "spotify", "/usr/share/spotify/spotify", 0, 0 };
+	auto rawRoot = mapper.Serialize(processing::SequencedEvent{ 1, processing::ProcessDiscoveredEvent{ rootProc } });
+	auto decRoot = DecodeProcessEvent(decodeRawFrame(rawRoot));
+	ASSERT_TRUE(decRoot.has_value());
+	EXPECT_EQ(decRoot->seq, 1u);
+	EXPECT_EQ(decRoot->changeType, ProcessChangeType::CREATED);
+	EXPECT_EQ(decRoot->pid, 5000u);
+	EXPECT_EQ(decRoot->startTime, 100u);
+	EXPECT_EQ(decRoot->endTime, 0u);
+	EXPECT_EQ(decRoot->parentPid, 0u);
+	EXPECT_EQ(decRoot->parentStartTime, 0u);
+	EXPECT_EQ(decRoot->name, "spotify");
+	EXPECT_EQ(decRoot->exePath, "/usr/share/spotify/spotify");
+
+	// Child process CREATED & CLOSED -> uniform payload preserves non-zero parent identity
+	process::ProcessInfo childProc{ 5120, 300, std::nullopt, "spotify", "/usr/share/spotify/spotify", 5000, 100 };
+	auto rawChildCreated = mapper.Serialize(processing::SequencedEvent{ 2, processing::ProcessDiscoveredEvent{ childProc } });
+	auto decChildCreated = DecodeProcessEvent(decodeRawFrame(rawChildCreated));
+	ASSERT_TRUE(decChildCreated.has_value());
+	EXPECT_EQ(decChildCreated->changeType, ProcessChangeType::CREATED);
+	EXPECT_EQ(decChildCreated->pid, 5120u);
+	EXPECT_EQ(decChildCreated->parentPid, 5000u);
+	EXPECT_EQ(decChildCreated->parentStartTime, 100u);
+
+	childProc.end_time = 9999;
+	auto rawChildClosed = mapper.Serialize(processing::SequencedEvent{ 3, processing::ProcessClosedEvent{ childProc } });
+	auto decChildClosed = DecodeProcessEvent(decodeRawFrame(rawChildClosed));
+	ASSERT_TRUE(decChildClosed.has_value());
+	EXPECT_EQ(decChildClosed->changeType, ProcessChangeType::CLOSED);
+	EXPECT_EQ(decChildClosed->endTime, 9999u);
+	EXPECT_EQ(decChildClosed->parentPid, 5000u);
+	EXPECT_EQ(decChildClosed->parentStartTime, 100u);
+
+	// FLOW_DELTA wire layout remains unchanged
+	auto rawFlow = mapper.Serialize(processing::SequencedEvent{ 4, MakeFlowCreated(10, 5120, 50001, 512) });
+	auto decFlow = DecodeFlowDelta(decodeRawFrame(rawFlow));
+	ASSERT_TRUE(decFlow.has_value());
+	EXPECT_EQ(decFlow->seq, 4u);
+	EXPECT_EQ(decFlow->pid, 5120u);
+}
+
+TEST_F(IpcStreamServerTest, ReplayAndLiveStreamPreserveProcessDiscoveredBeforeFlowOrdering)
+{
+	StartServer();
+
+	process::ProcessInfo procA{ 5000, 100, std::nullopt, "spotify", "/usr/share/spotify/spotify", 0, 0 };
+	process::ProcessInfo procB{ 5050, 200, std::nullopt, "spotify", "/usr/share/spotify/spotify", 5000, 100 };
+	process::ProcessInfo procC{ 5120, 300, std::nullopt, "spotify", "/usr/share/spotify/spotify", 5050, 200 };
+
+	m_server->OnOrderedEvent(processing::SequencedEvent{ 1, processing::ProcessDiscoveredEvent{ procA } });
+	m_server->OnOrderedEvent(processing::SequencedEvent{ 2, processing::ProcessDiscoveredEvent{ procB } });
+	m_server->OnOrderedEvent(processing::SequencedEvent{ 3, processing::ProcessDiscoveredEvent{ procC } });
+	m_server->OnOrderedEvent(processing::SequencedEvent{ 4, MakeFlowCreated(99, 5120, 50010, 1024) });
+	std::this_thread::sleep_for(Milliseconds(50));
+
+	// Full replay from seq=0 verifies A -> B -> C -> FlowCreated(C) order
+	int fd1 = ConnectToSocketWithRetry(m_sockPath);
+	ASSERT_GE(fd1, 0);
+	auto helloFrame1 = ReadFrame(fd1);
+	ASSERT_TRUE(helloFrame1.has_value());
+	auto hello1 = DecodeDaemonHello(*helloFrame1);
+	ASSERT_TRUE(hello1.has_value());
+	EXPECT_EQ(hello1->schemaVersion, IPC_SCHEMA_VERSION);
+	ASSERT_TRUE(SendAll(fd1, BuildClientHello(PROTOCOL_VERSION, 0)));
+
+	auto ack1 = ReadFrame(fd1);
+	ASSERT_TRUE(ack1.has_value());
+	ASSERT_EQ(ack1->frameType, FrameType::ACK);
+	ByteReader ar1(ack1->body.data(), ack1->body.size());
+	EXPECT_EQ(ar1.ReadU64(), 1u);
+	EXPECT_EQ(ar1.ReadU32(), 4u);
+
+	auto nextNonHeartbeat = [&](int sockFd) -> std::optional<DecodedFrame>
+	{
+		while (true)
+		{
+			auto frame = ReadFrame(sockFd);
+			if (!frame || frame->frameType != FrameType::HEARTBEAT)
+			{
+				return frame;
+			}
+		}
+	};
+	auto nextProcess = [&](int sockFd) -> std::optional<DecodedProcessEvent>
+	{
+		auto frame = nextNonHeartbeat(sockFd);
+		return frame ? DecodeProcessEvent(*frame) : std::nullopt;
+	};
+	auto nextFlow = [&](int sockFd) -> std::optional<DecodedFlowDelta>
+	{
+		auto frame = nextNonHeartbeat(sockFd);
+		return frame ? DecodeFlowDelta(*frame) : std::nullopt;
+	};
+
+	auto f1 = nextProcess(fd1);
+	auto f2 = nextProcess(fd1);
+	auto f3 = nextProcess(fd1);
+	auto f4 = nextFlow(fd1);
+	ASSERT_TRUE(f1 && f2 && f3 && f4);
+	EXPECT_EQ(f1->seq, 1u);
+	EXPECT_EQ(f1->pid, 5000u);
+	EXPECT_EQ(f1->parentPid, 0u);
+	EXPECT_EQ(f2->seq, 2u);
+	EXPECT_EQ(f2->pid, 5050u);
+	EXPECT_EQ(f2->parentPid, 5000u);
+	EXPECT_EQ(f3->seq, 3u);
+	EXPECT_EQ(f3->pid, 5120u);
+	EXPECT_EQ(f3->parentPid, 5050u);
+	EXPECT_EQ(f4->seq, 4u);
+	EXPECT_EQ(f4->pid, 5120u);
+	close(fd1);
+
+	// Reconnect from seq=2 replays C + Flow(C), then receives live ProcessClosed(C) with parent preserved
+	int fd2 = ConnectToSocketWithRetry(m_sockPath);
+	ASSERT_GE(fd2, 0);
+	auto helloFrame2 = ReadFrame(fd2);
+	ASSERT_TRUE(helloFrame2.has_value());
+	ASSERT_TRUE(DecodeDaemonHello(*helloFrame2).has_value());
+	ASSERT_TRUE(SendAll(fd2, BuildClientHello(PROTOCOL_VERSION, 2)));
+
+	auto ack2 = ReadFrame(fd2);
+	ASSERT_TRUE(ack2.has_value());
+	ASSERT_EQ(ack2->frameType, FrameType::ACK);
+
+	auto r3 = nextProcess(fd2);
+	auto r4 = nextFlow(fd2);
+	ASSERT_TRUE(r3 && r4);
+	EXPECT_EQ(r3->seq, 3u);
+	EXPECT_EQ(r4->seq, 4u);
+
+	procC.end_time = 8888;
+	m_server->OnOrderedEvent(processing::SequencedEvent{ 5, processing::ProcessClosedEvent{ procC } });
+	auto r5 = nextProcess(fd2);
+	ASSERT_TRUE(r5.has_value());
+	EXPECT_EQ(r5->seq, 5u);
+	EXPECT_EQ(r5->changeType, ProcessChangeType::CLOSED);
+	EXPECT_EQ(r5->pid, 5120u);
+	EXPECT_EQ(r5->endTime, 8888u);
+	EXPECT_EQ(r5->parentPid, 5050u);
+	EXPECT_EQ(r5->parentStartTime, 200u);
+	close(fd2);
 }

@@ -33,6 +33,7 @@ namespace netscope::ipc
 
 	namespace ProcessChangeType
 	{
+		// NetScope process discovery/registration (carries OS start_time and accepted parent identity)
 		constexpr uint8_t CREATED	= 1;
 		constexpr uint8_t CLOSED	= 2;
 	}
@@ -51,7 +52,7 @@ namespace netscope::ipc
 
 	// ── Protocol constants ──
 	constexpr uint16_t	PROTOCOL_VERSION			= 1;
-	constexpr uint16_t	IPC_SCHEMA_VERSION			= 2;
+	constexpr uint16_t	IPC_SCHEMA_VERSION			= 3;
 	constexpr uint32_t	MAX_PAYLOAD_SIZE			= 65536;
 	constexpr size_t	FRAME_HEADER_SIZE			= 5;   // 4 (payload_length) + 1 (frame_type)
 	constexpr size_t	MAX_STRING_LENGTH			= 256;

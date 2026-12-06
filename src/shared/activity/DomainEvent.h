@@ -3,6 +3,7 @@
 #include "FlowCreatedEvent.h"
 #include "FlowUpdatedEvent.h"
 #include "FlowClosedEvent.h"
+#include "ProcessDiscoveredEvent.h"
 #include "ProcessClosedEvent.h"
 
 #include <variant>
@@ -14,6 +15,7 @@ namespace netscope::processing
 		FlowCreatedEvent,
 		FlowUpdatedEvent,
 		FlowClosedEvent,
+		ProcessDiscoveredEvent,
 		ProcessClosedEvent
 	>;
 

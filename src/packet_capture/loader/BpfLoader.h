@@ -19,7 +19,7 @@ namespace netscope
 
 		void Poll();
 
-		void TrackPid(uint32_t pid) const;
+		bool TrackPid(uint32_t pid) const;
 		void UntrackPid(uint32_t pid) const;
 
 		uint64_t UserspaceDrops() const;

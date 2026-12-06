@@ -41,7 +41,7 @@ namespace netscope::ipc
 		std::vector<uint8_t> SerializeFlowCreated(uint64_t seq, const processing::FlowCreatedEvent& event) const;
 		std::vector<uint8_t> SerializeFlowUpdated(uint64_t seq, const processing::FlowUpdatedEvent& event) const;
 		std::vector<uint8_t> SerializeFlowClosed(uint64_t seq, const processing::FlowClosedEvent& event) const;
-		std::vector<uint8_t> SerializeProcessClosed(uint64_t seq, const processing::ProcessClosedEvent& event) const;
+		std::vector<uint8_t> SerializeProcessEvent(uint64_t seq, uint8_t changeType, const process::ProcessInfo& info) const;
 
 		void WriteFlowDeltaPayload(ByteWriter& w, uint64_t seq, uint8_t changeType,
 			const flow::FlowSnapshot& snapshot, const process::ProcessInfo* process) const;

@@ -287,14 +287,14 @@ namespace netscope
 		}
 	}
 
-	void netscope::BPFLoader::TrackPid(uint32_t pid) const
+	bool netscope::BPFLoader::TrackPid(uint32_t pid) const
 	{
 		if (!tracked_map)
 		{
-			return;
+			return false;
 		}
 		uint8_t val = 1;
-		bpf_map__update_elem(tracked_map, &pid, sizeof(pid), &val, sizeof(val), BPF_ANY);
+		return (bpf_map__update_elem(tracked_map, &pid, sizeof(pid), &val, sizeof(val), BPF_ANY) == 0);
 	}
 
 	void netscope::BPFLoader::UntrackPid(uint32_t pid) const

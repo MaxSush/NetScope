@@ -7,6 +7,7 @@
 #include <activity/FlowCreatedEvent.h>
 #include <activity/FlowUpdatedEvent.h>
 #include <activity/FlowClosedEvent.h>
+#include <activity/ProcessDiscoveredEvent.h>
 #include <activity/ProcessClosedEvent.h>
 
 
@@ -18,6 +19,17 @@ namespace netscope::processing
 
 	void NetworkCoordinator::Coordinate(const ProcessingContext& context)
 	{
+		// Emit process discoveries strictly root -> parent -> child BEFORE flow events.
+		for (const auto& ancestor : context.newlyDiscoveredAncestors)
+		{
+			PublishOrdered(ProcessDiscoveredEvent{ ancestor });
+		}
+
+		if (context.process.has_value() && context.process->IsStarted())
+		{
+			PublishOrdered(ProcessDiscoveredEvent{ context.process->GetProcess() });
+		}
+
 		// Single-flow result (PACKET, CONNECTION_CLOSED)
         if (context.flow.has_value())
         {

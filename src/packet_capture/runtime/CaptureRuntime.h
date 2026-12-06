@@ -17,7 +17,7 @@ namespace netscope
 		void Stop();
 
 		// Inherited via IBpfTracker
-		void TrackPid(uint32_t pid) const override;
+		bool TrackPid(uint32_t pid) const override;
 		void UntrackPid(uint32_t pid) const override;
 
 		uint64_t UserspaceDrops() const { return m_loader.UserspaceDrops(); }
