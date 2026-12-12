@@ -1,5 +1,5 @@
 # NetScope Local Development Configuration
-# Run from repo root:
+# Run from netscope-daemon/:
 #   sudo ./out/build/linux-debug/app/netscope/netscoped --config scripts/netscope.dev.toml
 
 [general]

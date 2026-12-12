@@ -103,7 +103,7 @@ Background daemon logging structured runtime diagnostics to `stderr` and rotatin
                                               │
                               External Rust Clients (CLI / TUI / Desktop UI)
 
-  [Control Loop: app/netscope/main.cpp]
+  [Control Loop: netscope-daemon/app/netscope/main.cpp]
   signalfd (SIGINT / SIGTERM) + eventfd (unhealthy escalation) ──► Ordered NetscopeApplication::Stop()
 =====================================================================================================
 ```
@@ -138,11 +138,12 @@ NetScope has been built incrementally from kernel instrumentation to a hardened,
 ### Build from Source
 
 ```bash
+cd netscope-daemon
 cmake -G Ninja -B build -S . -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j"$(nproc)"
 ```
 
-*(Compiled binaries and BPF objects are emitted to `build/app/netscope/`.)*
+*(Compiled binaries and BPF objects are emitted to `netscope-daemon/build/app/netscope/`.)*
 
 ### Run `netscoped`
 
@@ -150,10 +151,11 @@ Root privileges (or `CAP_BPF`, `CAP_NET_ADMIN`, `CAP_PERFMON`, `CAP_SYS_RESOURCE
 
 ```bash
 # 1. Headless daemon mode (writes SQLite DB, rotating logs/netscope.log, and UDS IPC):
-cd build/app/netscope
+cd netscope-daemon/build/app/netscope
 sudo ./netscoped
 
-# 2. Run from repository root using the development TOML configuration:
+# 2. Run from netscope-daemon/ using the development TOML configuration:
+cd netscope-daemon
 sudo ./build/app/netscope/netscoped --config scripts/netscope.dev.toml
 ```
 
@@ -162,7 +164,7 @@ sudo ./build/app/netscope/netscoped --config scripts/netscope.dev.toml
 ### Install Artifacts (Optional)
 
 ```bash
-cmake --install build --prefix /usr/local
+cmake --install netscope-daemon/build --prefix /usr/local
 ```
 
 Installs the `netscoped` executable (`bin/netscoped`), compiled eBPF objects (`lib/netscope/*.bpf.o`), and the default configuration template (`share/netscope/netscope.toml.default`).
@@ -173,19 +175,22 @@ Installs the `netscoped` executable (`bin/netscoped`), compiled eBPF objects (`l
 
 ```
 NetScope/
-├── app/netscope/              # netscoped entry point (CLI flags, signalfd/eventfd control loop)
-├── scripts/                   # Configuration templates & service assets (netscope.toml, netscope.dev.toml, netscoped.service, postinst.sh)
-└── src/
-    ├── application/           # NetscopeApplication orchestration & ordered shutdown
-    ├── core/                  # Config/ConfigLoader, BoundedEventQueue, rotating Logger, ByteFormatter, time
-    ├── flow/                  # FlowManager, FlowTable, Flow model & hashing
-    ├── hostname/              # Passive DNS/TLS SNI parsers, LRU DnsCache, RdnsResolver
-    ├── ipc/                   # WireProtocol (IPC v3), IpcMapper, ReplayBuffer, epoll IpcStreamServer
-    ├── packet_capture/        # eBPF C programs, BPFLoader, HostnameLoader, CaptureRuntime
-    ├── process/               # ProcessManager (/proc identity, bounded lineage & cache)
-    ├── processing/            # NetworkCoordinator, ProcessingPipeline, PacketDispatcher, LifecycleScheduler
-    ├── shared/                # Domain events, NetworkEvent, FlowSnapshot, ProcessInfo, interface traits
-    └── storage/               # SQLiteDatabase, SchemaManager (v1→v4), repositories, PersistenceService
+├── docs/                          # Architecture docs, screenshots & Phase 3+ plans
+├── netscope-daemon/               # C++17 / eBPF headless daemon
+│   ├── app/netscope/              # netscoped entry point (CLI flags, signalfd/eventfd control loop)
+│   ├── scripts/                   # Configuration templates & service assets (netscope.toml, netscope.dev.toml, netscoped.service, postinst.sh)
+│   └── src/
+│       ├── application/           # NetscopeApplication orchestration & ordered shutdown
+│       ├── core/                  # Config/ConfigLoader, BoundedEventQueue, rotating Logger, ByteFormatter, time
+│       ├── flow/                  # FlowManager, FlowTable, Flow model & hashing
+│       ├── hostname/              # Passive DNS/TLS SNI parsers, LRU DnsCache, RdnsResolver
+│       ├── ipc/                   # WireProtocol (IPC v3), IpcMapper, ReplayBuffer, epoll IpcStreamServer
+│       ├── packet_capture/        # eBPF C programs, BPFLoader, HostnameLoader, CaptureRuntime
+│       ├── process/               # ProcessManager (/proc identity, bounded lineage & cache)
+│       ├── processing/            # NetworkCoordinator, ProcessingPipeline, PacketDispatcher, LifecycleScheduler
+│       ├── shared/                # Domain events, NetworkEvent, FlowSnapshot, ProcessInfo, interface traits
+│       └── storage/               # SQLiteDatabase, SchemaManager (v1→v4), repositories, PersistenceService
+└── netscope-client/               # (Phase 3+) Rust workspace: netscope-core, netscope-tui, netscope-desktop
 ```
 
 ---
