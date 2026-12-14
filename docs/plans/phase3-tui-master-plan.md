@@ -26,7 +26,9 @@ NetScope/
 
 ### Remote Development Setup (Windows Host + Ubuntu VM)
 - **Where code runs & compiles:** Ubuntu VM (via `rustup`, `rustc`, `cargo`) where `netscoped`, `/proc`, `if_indextoname`, and Linux Unix Domain Sockets live.
-- **IDE:** JetBrains RustRover on Windows connected via Remote Development to the Ubuntu VM. Open `NetScope/netscope-client/` as the Rust project root (or open `NetScope/` and attach `netscope-client/Cargo.toml` in RustRover's Cargo tool window).
+- **IDE:** JetBrains RustRover on Windows connected via Remote Development to the Ubuntu VM. Open
+  `NetScope/netscope-client/` as the Rust project root (or open `NetScope/` and attach
+  `../../netscope-client/netscope-core/Cargo.toml` in RustRover's Cargo tool window).
 - **Running alongside `netscoped`:**
   - Development config (`netscope-daemon/scripts/netscope.dev.toml`) uses socket `/tmp/netscope.sock` and DB `out/build/linux-debug/app/netscope/netscope.db`.
   - Production config (`netscope-daemon/scripts/netscope.toml`) uses socket `/run/netscope/netscope.sock` and DB `/var/lib/netscope/netscope.db` (accessible to members of the `netscope` group).
@@ -121,14 +123,14 @@ netscope-client/netscope-core/
 ```
 
 ### Planned Crate Dependencies (`netscope-core/Cargo.toml`)
-| Crate | Purpose | Introduced In |
-|---|---|---|
-| `serde` (`derive`) | Serialization on public models (zero runtime cost now; makes Phase 4 Tauri JSON IPC effortless) | Phase 3.1 |
-| `thiserror` | Ergonomic custom error enums without boilerplate | Phase 3.2 |
-| `rusqlite` (`bundled`) | Read-only SQLite WAL snapshots & historical rollup queries | Phase 3.3 |
-| `tokio` (`net`, `io-util`, `sync`, `time`, `macros`) | Async Unix Domain Socket client, timers, `mpsc` channels | Phase 3.4 |
-| `toml` | Reading `netscope.toml` / `netscope.dev.toml` | Phase 3.4 or 3.6 |
-| `libc` | `if_indextoname` on Linux (`#[cfg(target_os = "linux")]`) | Phase 3.5 |
+| Crate                                                | Purpose                                                                                          | Introduced In                 |
+|------------------------------------------------------|--------------------------------------------------------------------------------------------------|-------------------------------|
+| `serde` (`derive`)                                   | Serialization on public models (makes Phase 4 Tauri JSON IPC effortless without DTO duplication) | Phase 4 (or optional feature) |
+| `thiserror`                                          | Ergonomic custom error enums without boilerplate                                                 | Phase 3.2                     |
+| `rusqlite` (`bundled`)                               | Read-only SQLite WAL snapshots & historical rollup queries                                       | Phase 3.3                     |
+| `tokio` (`net`, `io-util`, `sync`, `time`, `macros`) | Async Unix Domain Socket client, timers, `mpsc` channels                                         | Phase 3.4                     |
+| `toml`                                               | Reading `netscope.toml` / `netscope.dev.toml`                                                    | Phase 3.4 or 3.6              |
+| `libc`                                               | `if_indextoname` on Linux (`#[cfg(target_os = "linux")]`)                                        | Phase 3.5                     |
 
 *(Keep `tokio::rt-multi-thread` in binary crates `netscope-tui` / `src-tauri`, keeping `netscope-core` lean.)*
 
@@ -267,6 +269,7 @@ Each phase has its own detailed guide (`docs/plans/phase3-X-*.md`) with exact co
 
 ## 6. How Phase 3 Unlocks Phase 4 (`netscope-desktop` React + Tauri 2)
 
-Once Phase 3.7 finishes, **every backend capability is complete and field-tested inside `netscope-core`**. Phase 4 adds `"netscope-desktop/src-tauri"` to `netscope-client/Cargo.toml` and focuses purely on desktop UI:
+Once Phase 3.7 finishes, **every backend capability is complete and field-tested inside `netscope-core`**. Phase 4 adds
+`"netscope-desktop/src-tauri"` to `../../netscope-client/netscope-core/Cargo.toml` and focuses purely on desktop UI:
 - `src-tauri` spawns the exact same `netscope_core::ipc::client` + `NetscopeState` background task.
 - Tauri commands expose `netscope_core::storage::HistoryReader` and `ViewSnapshot` structs (already deriving `serde::Serialize`) directly to React + TypeScript + Zustand.

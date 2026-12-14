@@ -24,3 +24,7 @@ CMakeUserPresets.json
 /.idea/
 /netscope-client/.idea/
 /netscope-daemon/out/
+/netscope-client/netscope-core/target/
+/docs/plans/
+/netscope-client/target/
+/netscope-daemon/.vs/

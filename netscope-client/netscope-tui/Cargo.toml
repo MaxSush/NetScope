@@ -1,0 +1,8 @@
+[package]
+name = "netscope-tui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+netscope-core = { path = "../netscope-core" }
