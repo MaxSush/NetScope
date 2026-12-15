@@ -12,3 +12,5 @@ license = "MIT"
 
 [workspace.dependencies]
 thiserror = "2"
+rusqlite = { version = "0.32", features = ["bundled"] }
+clap = { version = "4", features = ["derive"] }
