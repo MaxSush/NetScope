@@ -8,3 +8,6 @@ license.workspace = true
 netscope-core = { path = "../netscope-core" }
 clap.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "signal"] }
+ratatui.workspace = true
+crossterm.workspace = true
+futures.workspace = true

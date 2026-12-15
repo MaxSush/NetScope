@@ -1,9 +1,15 @@
+pub mod app;
 pub mod cli;
+pub mod terminal;
+pub mod ui;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::{Duration, Instant};
 
 use clap::Parser;
+use crossterm::event::{Event, EventStream};
+use futures::StreamExt;
 use netscope_core::config::ClientConfig;
 use netscope_core::format::{format_bytes, format_duration_ms, truncate_ellipsis};
 use netscope_core::ipc::{IpcClient, IpcClientConfig};
@@ -11,7 +17,11 @@ use netscope_core::state::StreamEvent;
 use netscope_core::storage::DatabaseReader;
 use tokio::sync::{mpsc, watch};
 
+use crate::app::App;
 use crate::cli::Cli;
+use crate::terminal::TerminalGuard;
+
+const MAX_RENDER_INTERVAL: Duration = Duration::from_millis(120);
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -62,16 +72,99 @@ async fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
-    println!(
-        "netscope-tui configured (socket={}, db={}). Run with `--dump-db` or `--stream-raw`.",
-        socket_path.display(),
-        config
-            .database_path
-            .as_deref()
-            .map(|p| p.display().to_string())
-            .unwrap_or_else(|| String::from("<none>")),
-    );
+    if let Err(err) = run_tui(
+        socket_path,
+        config.database_path,
+        Duration::from_millis(cli.refresh_ms),
+    )
+    .await
+    {
+        eprintln!("Terminal UI error: {err}");
+        return ExitCode::FAILURE;
+    }
+
     ExitCode::SUCCESS
+}
+
+async fn run_tui(
+    socket_path: PathBuf,
+    database_path: Option<PathBuf>,
+    refresh_interval: Duration,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut term = TerminalGuard::enter()?;
+    let mut app = App::new();
+
+    let (tx, mut rx) = mpsc::channel::<StreamEvent>(2048);
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+
+    let client = IpcClient::new(IpcClientConfig {
+        socket_path,
+        database_path,
+    });
+    let worker = tokio::spawn(async move {
+        client.run(tx, shutdown_rx).await;
+    });
+
+    let mut term_events = EventStream::new();
+    let mut rate_tick = tokio::time::interval(refresh_interval);
+    let mut last_draw = Instant::now()
+        .checked_sub(MAX_RENDER_INTERVAL)
+        .unwrap_or_else(Instant::now);
+    let mut needs_redraw = true;
+
+    while !app.should_quit {
+        if needs_redraw && last_draw.elapsed() >= MAX_RENDER_INTERVAL {
+            term.draw(|frame| ui::render(frame, &mut app))?;
+            last_draw = Instant::now();
+            needs_redraw = false;
+        }
+
+        tokio::select! {
+            maybe_term = term_events.next() => {
+                match maybe_term {
+                    Some(Ok(Event::Key(key))) => {
+                        app.handle_key(key);
+                        // Redraw immediately on interactive key input.
+                        last_draw = Instant::now()
+                            .checked_sub(MAX_RENDER_INTERVAL)
+                            .unwrap_or_else(Instant::now);
+                        needs_redraw = true;
+                    }
+                    Some(Ok(Event::Resize(_, _))) => {
+                        last_draw = Instant::now()
+                            .checked_sub(MAX_RENDER_INTERVAL)
+                            .unwrap_or_else(Instant::now);
+                        needs_redraw = true;
+                    }
+                    Some(Ok(_)) => {}
+                    Some(Err(_)) | None => break,
+                }
+            }
+            maybe_stream = rx.recv() => {
+                let Some(ev) = maybe_stream else {
+                    break;
+                };
+                app.apply_stream_event(ev);
+                // Coalesce burst events (such as initial replay) before drawing.
+                for _ in 0..256 {
+                    match rx.try_recv() {
+                        Ok(more) => app.apply_stream_event(more),
+                        Err(_) => break,
+                    }
+                }
+                needs_redraw = true;
+            }
+            _ = rate_tick.tick() => {
+                app.on_rate_tick();
+                needs_redraw = true;
+            }
+        }
+    }
+
+    let _ = shutdown_tx.send(true);
+    let _ = worker.await;
+    drop(term);
+    Ok(())
 }
 
 async fn run_stream_raw(socket_path: PathBuf, database_path: Option<PathBuf>) {
