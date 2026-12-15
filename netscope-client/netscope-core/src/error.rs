@@ -2,6 +2,8 @@ use std::path::PathBuf;
 
 use thiserror::Error;
 
+use crate::ipc::{ResyncReason, ShutdownReason};
+
 /// Top-level error type across `netscope-core` modules.
 #[derive(Error, Debug)]
 pub enum CoreError {
@@ -10,6 +12,12 @@ pub enum CoreError {
 
     #[error("storage error: {0}")]
     Storage(#[from] StorageError),
+
+    #[error("config error: {0}")]
+    Config(#[from] ConfigError),
+
+    #[error("IPC client error: {0}")]
+    Ipc(#[from] IpcError),
 }
 
 #[derive(Debug, Error, PartialEq)]
@@ -64,4 +72,70 @@ pub enum StorageError {
         column: &'static str,
         details: String,
     },
+}
+
+/// Errors produced while loading or validating client configuration.
+#[derive(Debug, Error)]
+pub enum ConfigError {
+    #[error("config file not found: {0}")]
+    NotFound(PathBuf),
+
+    #[error(
+        "nothing to listen on: no IPC socket path configured (pass --socket or set [ipc].socket_path)"
+    )]
+    MissingSocketPath,
+
+    #[error("no database file configured (pass --db or set [general].database_path)")]
+    MissingDatabasePath,
+
+    #[error("failed reading config file '{path}': {source}")]
+    Io {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+
+    #[error("failed parsing TOML config '{path}': {source}")]
+    Parse {
+        path: PathBuf,
+        #[source]
+        source: toml::de::Error,
+    },
+}
+
+/// Errors produced by the async Unix Domain Socket IPC stream client.
+#[derive(Debug, Error)]
+pub enum IpcError {
+    #[error("socket I/O error: {0}")]
+    Io(#[from] std::io::Error),
+
+    #[error("wire codec error: {0}")]
+    Codec(#[from] CodecError),
+
+    #[error("storage error during resync: {0}")]
+    Storage(#[from] StorageError),
+
+    #[error("background task failed: {0}")]
+    TaskJoin(String),
+
+    #[error("unexpected IPC frame: expected {expected}, got {actual}")]
+    UnexpectedFrame {
+        expected: &'static str,
+        actual: String,
+    },
+
+    #[error("IPC protocol version mismatch (client={client}, server={server})")]
+    ProtocolMismatch { client: u16, server: u16 },
+
+    #[error("IPC schema version mismatch (client={client}, server={server})")]
+    SchemaMismatch { client: u16, server: u16 },
+
+    #[error("sequence too old for daemon replay (oldest available seq={oldest_available_seq})")]
+    SeqTooOld { oldest_available_seq: u64 },
+
+    #[error("daemon requested full resync: {0:?}")]
+    ResyncRequired(ResyncReason),
+
+    #[error("daemon shutting down: {0:?}")]
+    DaemonShutdown(ShutdownReason),
 }
