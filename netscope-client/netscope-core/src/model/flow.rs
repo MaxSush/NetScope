@@ -48,7 +48,7 @@ impl fmt::Display for Protocol {
 
 /// Flow lifecycle states matching `netscope::flow::FlowState` (`0=ACTIVE, 1=IDLE, 2=CLOSED`).
 #[repr(u8)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum FlowState {
     Active = 0,
     Idle = 1,
@@ -227,6 +227,15 @@ impl FlowRecord {
             Some(host) if !host.is_empty() => format!("{host}:{}", self.key.remote.port),
             _ => self.key.remote.to_string(),
         }
+    }
+
+    /// Orders flows for Live Monitor display: `Active -> Idle -> Closed`, then highest
+    /// total traffic (`upload + download`), then newest `last_seen_ms`.
+    pub fn cmp_live_priority(&self, other: &Self) -> std::cmp::Ordering {
+        self.state
+            .cmp(&other.state)
+            .then_with(|| other.stats.total_bytes().cmp(&self.stats.total_bytes()))
+            .then_with(|| other.last_seen_ms.cmp(&self.last_seen_ms))
     }
 }
 
