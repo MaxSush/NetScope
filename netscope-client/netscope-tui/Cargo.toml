@@ -7,7 +7,7 @@ license.workspace = true
 [dependencies]
 netscope-core = { path = "../netscope-core" }
 clap.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread", "signal"] }
+tokio = { workspace = true, features = ["rt-multi-thread"] }
 ratatui.workspace = true
 crossterm.workspace = true
 futures.workspace = true

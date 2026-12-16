@@ -30,10 +30,14 @@ const MAX_RENDER_INTERVAL: Duration = Duration::from_millis(120);
 async fn main() -> ExitCode {
     let cli = Cli::parse();
 
-    let _log_guard = match init_logging(cli.log_file.as_deref()) {
+    let log_path = ClientConfig::default_log_file_path();
+    let _log_guard = match init_logging(&log_path) {
         Ok(guard) => guard,
         Err(err) => {
-            eprintln!("Failed to initialize log file: {err}");
+            eprintln!(
+                "Failed to initialize log file {}: {err}",
+                log_path.display()
+            );
             return ExitCode::FAILURE;
         }
     };
@@ -41,20 +45,11 @@ async fn main() -> ExitCode {
     tracing::info!(
         offline = cli.offline,
         dump_db = cli.dump_db,
-        stream_raw = cli.stream_raw,
+        log_path = %log_path.display(),
         "Starting netscope-tui"
     );
 
-    if cli.offline && cli.stream_raw {
-        eprintln!("Configuration error: --offline cannot be combined with --stream-raw");
-        return ExitCode::FAILURE;
-    }
-
-    let config = match ClientConfig::resolve(
-        cli.config.as_deref(),
-        cli.db.as_deref(),
-        cli.socket.as_deref(),
-    ) {
+    let config = match ClientConfig::discover() {
         Ok(cfg) => cfg,
         Err(err) => {
             eprintln!("Configuration error: {err}");
@@ -62,53 +57,51 @@ async fn main() -> ExitCode {
         }
     };
 
+    tracing::info!(
+        socket_path = ?config.socket_path,
+        database_path = ?config.database_path,
+        "Resolved client paths"
+    );
+
     if cli.dump_db {
-        let db_path = match config.require_database_path() {
+        let db_path = match require_existing_db_path(&config) {
             Ok(path) => path,
-            Err(err) => {
-                eprintln!("Configuration error: {err}");
+            Err(msg) => {
+                eprintln!("{msg}");
                 return ExitCode::FAILURE;
             }
         };
-        if let Err(err) = run_dump_db(db_path) {
+        if let Err(err) = run_dump_db(&db_path) {
             eprintln!("Failed to inspect {}: {err}", db_path.display());
             return ExitCode::FAILURE;
         }
         return ExitCode::SUCCESS;
     }
 
-    let socket_path = if cli.offline {
-        if let Err(err) = config.require_database_path() {
-            eprintln!("Configuration error: {err}");
-            return ExitCode::FAILURE;
-        }
-        None
+    let (socket_path, database_path) = if cli.offline {
+        let db_path = match require_existing_db_path(&config) {
+            Ok(path) => path,
+            Err(msg) => {
+                eprintln!("{msg}");
+                return ExitCode::FAILURE;
+            }
+        };
+        (None, Some(db_path))
     } else {
-        match config.require_socket_path() {
-            Ok(path) => Some(path.to_path_buf()),
+        let sock = match config.require_socket_path() {
+            Ok(path) => path.to_path_buf(),
             Err(err) => {
                 eprintln!("Configuration error: {err}");
                 return ExitCode::FAILURE;
             }
-        }
-    };
-
-    if let Some(db_path) = config.database_path.as_deref().filter(|p| !p.exists()) {
-        eprintln!("Database file not found: {}", db_path.display());
-        return ExitCode::FAILURE;
-    }
-
-    if cli.stream_raw {
-        let Some(sock) = socket_path else {
-            return ExitCode::FAILURE;
         };
-        run_stream_raw(sock, config.database_path).await;
-        return ExitCode::SUCCESS;
-    }
+        let db = config.database_path.filter(|p| p.exists());
+        (Some(sock), db)
+    };
 
     if let Err(err) = run_tui(
         socket_path,
-        config.database_path,
+        database_path,
         Duration::from_millis(cli.refresh_ms),
     )
     .await
@@ -122,21 +115,25 @@ async fn main() -> ExitCode {
     ExitCode::SUCCESS
 }
 
-fn init_logging(
-    log_file: Option<&Path>,
-) -> Result<Option<WorkerGuard>, Box<dyn std::error::Error>> {
-    let Some(path) = log_file else {
-        return Ok(None);
-    };
+fn require_existing_db_path(config: &ClientConfig) -> Result<PathBuf, String> {
+    let db_path = config
+        .require_database_path()
+        .map_err(|err| format!("Configuration error: {err}"))?;
+    if !db_path.exists() {
+        return Err(format!("Database file not found: {}", db_path.display()));
+    }
+    Ok(db_path.to_path_buf())
+}
 
-    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+fn init_logging(log_path: &Path) -> Result<WorkerGuard, Box<dyn std::error::Error>> {
+    if let Some(parent) = log_path.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent)?;
     }
 
     let file = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(path)?;
+        .open(log_path)?;
     let (non_blocking, guard) = tracing_appender::non_blocking(file);
 
     let filter = EnvFilter::try_from_default_env()
@@ -148,7 +145,7 @@ fn init_logging(
         .with_env_filter(filter)
         .init();
 
-    Ok(Some(guard))
+    Ok(guard)
 }
 
 async fn run_tui(
@@ -300,6 +297,14 @@ async fn run_tui(
 
 fn log_stream_milestone(event: &StreamEvent) {
     match event {
+        StreamEvent::HealthChanged(ConnectionHealth::Reconnecting {
+            attempt,
+            last_error,
+        }) => tracing::warn!(
+            attempt = *attempt,
+            error = %last_error,
+            "Daemon IPC connection failed; reconnecting"
+        ),
         StreamEvent::HealthChanged(h) => tracing::info!(health = %h, "Stream health changed"),
         StreamEvent::SnapshotLoaded(s) => tracing::info!(
             instance_id = s.instance_id,
@@ -348,102 +353,6 @@ async fn load_history_bundle_async(db_path: PathBuf) -> Result<HistoryBundle, St
     })
     .await
     .map_err(|e| format!("history task panicked: {e}"))?
-}
-
-async fn run_stream_raw(socket_path: PathBuf, database_path: Option<PathBuf>) {
-    println!(
-        "Streaming IPC from {} (DB snapshot: {}). Press Ctrl+C to stop.",
-        socket_path.display(),
-        database_path
-            .as_deref()
-            .map(|p| p.display().to_string())
-            .unwrap_or_else(|| String::from("<disabled>")),
-    );
-
-    let (tx, mut rx) = mpsc::channel::<StreamEvent>(1024);
-    let (shutdown_tx, shutdown_rx) = watch::channel(false);
-
-    let client = IpcClient::new(IpcClientConfig {
-        socket_path,
-        database_path,
-    });
-
-    let worker = tokio::spawn(async move {
-        client.run(tx, shutdown_rx).await;
-    });
-
-    loop {
-        tokio::select! {
-            _ = tokio::signal::ctrl_c() => {
-                println!("\nShutting down stream...");
-                let _ = shutdown_tx.send(true);
-                break;
-            }
-            maybe_event = rx.recv() => {
-                let Some(event) = maybe_event else {
-                    break;
-                };
-                print_stream_event(&event);
-            }
-        }
-    }
-
-    let _ = worker.await;
-}
-
-fn print_stream_event(event: &StreamEvent) {
-    match event {
-        StreamEvent::HealthChanged(health) => println!("[HEALTH] {health}"),
-        StreamEvent::SnapshotLoaded(snap) => println!(
-            "[SNAPSHOT] instance_id={} watermark={} procs={} flows={}",
-            snap.instance_id,
-            snap.committed_watermark,
-            snap.processes.len(),
-            snap.active_flows.len(),
-        ),
-        StreamEvent::StateReset => println!("[RESET] Daemon instance changed; clearing old state"),
-        StreamEvent::DaemonConnected(hello) => println!(
-            "[CONNECTED] pid={} uptime={} current_seq={} active_flows={}",
-            hello.daemon_pid,
-            format_duration_ms(hello.uptime_ms),
-            hello.current_seq,
-            hello.active_flow_count,
-        ),
-        StreamEvent::ProcessEvent(pe) => println!(
-            "[PROC seq={}] {:?} {} name={} parent={}",
-            pe.seq,
-            pe.change_type,
-            pe.key,
-            pe.name,
-            pe.parent
-                .map(|p| p.to_string())
-                .unwrap_or_else(|| String::from("-")),
-        ),
-        StreamEvent::FlowDelta(d) => {
-            let dest = if d.hostname.is_empty() {
-                d.destination.to_string()
-            } else {
-                format!("{}:{}", d.hostname, d.destination.port)
-            };
-            println!(
-                "[FLOW seq={}] {:?} id={} pid={} {} {} -> {} up={} down={} ifindex={}",
-                d.seq,
-                d.change_type,
-                d.flow_id,
-                d.pid,
-                d.protocol,
-                d.source,
-                dest,
-                format_bytes(d.stats.upload_bytes),
-                format_bytes(d.stats.download_bytes),
-                d.ifindex,
-            );
-        }
-        StreamEvent::Heartbeat(hb) => println!(
-            "[HEARTBEAT] current_seq={} active_flows={}",
-            hb.current_seq, hb.active_flow_count
-        ),
-    }
 }
 
 fn run_dump_db(db_path: &Path) -> Result<(), Box<dyn std::error::Error>> {

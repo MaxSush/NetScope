@@ -25,7 +25,7 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
                 frame,
                 chunks[1],
                 " SQLite History ",
-                "Database path is not configured.\nPass --db <path> or set [general].database_path to inspect closed flows and hourly/daily rollups.",
+                "Database path is not available yet.\nStart netscoped (or configure [general].database_path) to inspect closed flows and hourly/daily rollups.",
                 Color::Yellow,
             );
             return;

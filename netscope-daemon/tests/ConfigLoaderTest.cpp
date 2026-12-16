@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 #include <config/ConfigLoader.h>
+#include <config/RuntimeInfo.h>
 #include <logger/Logger.h>
 #include <filesystem>
 #include <fstream>
@@ -217,4 +218,51 @@ log_max_files = 2
     EXPECT_NE(contents.find("file sink info message"), std::string::npos);
 
     Logger::Initialize();
+}
+
+// 8. RuntimeInfo atomic write, large uint64 instance_id string, and fallback path
+TEST_F(ConfigLoaderTest, RuntimeInfo_WritesAndFallsBackAtomically)
+{
+    RuntimeInfoData data{};
+    data.daemonPid = 4242;
+    data.instanceId = 13332973055911769412ULL; // > INT64_MAX
+    data.socketPath = "/tmp/netscope.sock";
+    data.databasePath = (m_tempDir / "netscope.db").string();
+    data.configPath = (m_tempDir / "netscope.dev.toml").string();
+
+    const std::string primary = (m_tempDir / "run" / "runtime.toml").string();
+    const std::string fallback = (m_tempDir / "fallback_runtime.toml").string();
+
+    // Pre-create stale fallback; successful primary write removes stale fallback.
+    CreateTempConfigFile("fallback_runtime.toml", "socket_path = \"/stale.sock\"\n");
+    ASSERT_TRUE(fs::exists(fallback));
+
+    auto written = WriteRuntimeInfo(data, primary, { fallback });
+    ASSERT_TRUE(written.has_value());
+    EXPECT_EQ(*written, primary);
+    EXPECT_TRUE(fs::exists(primary));
+    EXPECT_FALSE(fs::exists(fallback));
+
+    std::ifstream ifs(primary);
+    std::string contents((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+    EXPECT_NE(contents.find("13332973055911769412"), std::string::npos);
+    EXPECT_NE(contents.find("/tmp/netscope.sock"), std::string::npos);
+
+    // Uncreatable primary parent (file blocking directory creation) triggers fallback cleanly.
+    CreateTempConfigFile("blocked", "not a dir");
+    const std::string blockedPrimary = (m_tempDir / "blocked" / "runtime.toml").string();
+    auto fallbackWritten = WriteRuntimeInfo(data, blockedPrimary, { fallback });
+    ASSERT_TRUE(fallbackWritten.has_value());
+    EXPECT_EQ(*fallbackWritten, fallback);
+    EXPECT_TRUE(fs::exists(fallback));
+
+    // Default user fallbacks must never live in /tmp.
+    for (const auto& candidate : DefaultUserFallbackRuntimePaths())
+    {
+        EXPECT_EQ(candidate.rfind("/tmp/", 0), std::string::npos);
+    }
+
+    const std::string normalized = NormalizeAbsolutePath("a/b/../c.db");
+    EXPECT_EQ(fs::path(normalized).is_absolute(), true);
+    EXPECT_EQ(normalized.find(".."), std::string::npos);
 }

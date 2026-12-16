@@ -7,7 +7,9 @@ use ratatui::widgets::{Block, Borders, Sparkline};
 use crate::app::App;
 
 pub fn render(frame: &mut Frame<'_>, area: Rect, app: &App) {
-    let history = app.display_state().sparkline_history();
+    let state = app.display_state();
+    let history = state.sparkline_history();
+    let total_rates = state.total_rates();
 
     let up_samples: Vec<u64> = history.iter().map(|s| s.total.upload_bps).collect();
     let down_samples: Vec<u64> = history.iter().map(|s| s.total.download_bps).collect();
@@ -23,7 +25,11 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, app: &App) {
             Block::default()
                 .borders(Borders::ALL)
                 .border_style(Style::default().fg(Color::DarkGray))
-                .title(format!(" Upload 60s (peak {}) ", format_rate(up_peak))),
+                .title(format!(
+                    " Upload {} (peak {}) ",
+                    format_rate(total_rates.upload_bps),
+                    format_rate(up_peak)
+                )),
         )
         .data(&up_samples)
         .style(Style::default().fg(Color::LightMagenta));
@@ -33,7 +39,11 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, app: &App) {
             Block::default()
                 .borders(Borders::ALL)
                 .border_style(Style::default().fg(Color::DarkGray))
-                .title(format!(" Download 60s (peak {}) ", format_rate(down_peak))),
+                .title(format!(
+                    " Download {} (peak {}) ",
+                    format_rate(total_rates.download_bps),
+                    format_rate(down_peak)
+                )),
         )
         .data(&down_samples)
         .style(Style::default().fg(Color::LightCyan));

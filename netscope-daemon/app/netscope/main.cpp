@@ -2,6 +2,7 @@
 #include <logger/Logger.h>
 #include <NetscopeApplication.h>
 #include <config/ConfigLoader.h>
+#include <config/RuntimeInfo.h>
 
 #include <csignal>
 #include <cstring>
@@ -28,6 +29,9 @@ int main(int argc, char* argv[])
 	}
 
 	Config loadedConfig = ConfigLoader::Load(configPath);
+	loadedConfig.databasePath = NormalizeAbsolutePath(loadedConfig.databasePath);
+	loadedConfig.socketPath = NormalizeAbsolutePath(loadedConfig.socketPath);
+	loadedConfig.logFilePath = NormalizeAbsolutePath(loadedConfig.logFilePath);
 	Config::Initialize(std::move(loadedConfig));
 	const auto& config = Config::Get();
 

@@ -81,11 +81,13 @@ pub enum ConfigError {
     NotFound(PathBuf),
 
     #[error(
-        "nothing to listen on: no IPC socket path configured (pass --socket or set [ipc].socket_path)"
+        "no netscoped IPC socket found (start netscoped so /run/netscope/runtime.toml, $XDG_RUNTIME_DIR/netscope/runtime.toml, or ~/.local/state/netscope/runtime.toml is created, or configure [ipc].socket_path in config.toml)"
     )]
     MissingSocketPath,
 
-    #[error("no database file configured (pass --db or set [general].database_path)")]
+    #[error(
+        "no netscoped database path found (start netscoped so /run/netscope/runtime.toml, $XDG_RUNTIME_DIR/netscope/runtime.toml, or ~/.local/state/netscope/runtime.toml is created, or configure [general].database_path in config.toml)"
+    )]
     MissingDatabasePath,
 
     #[error("failed reading config file '{path}': {source}")]

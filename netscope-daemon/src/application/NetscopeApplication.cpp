@@ -1,4 +1,5 @@
 #include "NetscopeApplication.h"
+#include <config/RuntimeInfo.h>
 #include <logger/Logger.h>
 #include <repository/AppStateRepository.h>
 #include <repository/FlowRepository.h>
@@ -161,6 +162,21 @@ NetscopeApplication::NetscopeApplication(std::function<void()> onUnhealthy)
 					m_rdnsResolver.Run();
 				}
 			});
+
+		RuntimeInfoData rtInfo{};
+		rtInfo.daemonPid = static_cast<uint32_t>(getpid());
+		rtInfo.instanceId = m_instanceId;
+		rtInfo.socketPath = Config::Get().socketPath;
+		rtInfo.databasePath = Config::Get().databasePath;
+		rtInfo.configPath = Config::Get().loadedConfigPath;
+		if (auto rtPath = WriteRuntimeInfo(rtInfo))
+		{
+			LOG_INFO("Runtime info written to {}", *rtPath);
+		}
+		else
+		{
+			LOG_WARN("Failed to write daemon runtime info file");
+		}
 
 		return true;
 	}
