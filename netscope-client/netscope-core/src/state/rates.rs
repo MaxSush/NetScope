@@ -12,7 +12,7 @@ pub struct RateSample {
 }
 
 /// Computes per-second upload/download rates and keeps a rolling 60-sample sparkline window.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct RateTracker {
     history_capacity: usize,
     last_sample_at: Option<Instant>,

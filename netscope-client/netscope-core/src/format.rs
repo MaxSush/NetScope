@@ -37,6 +37,47 @@ pub fn format_duration_ms(ms: u64) -> String {
     }
 }
 
+/// Formats Unix epoch milliseconds as `YYYY-MM-DD HH:MM:SS UTC` (or `"-"` for `0`).
+pub fn format_timestamp_utc(epoch_ms: u64) -> String {
+    if epoch_ms == 0 {
+        return String::from("-");
+    }
+
+    let total_secs = (epoch_ms / 1000) as i64;
+    let days = total_secs.div_euclid(86_400);
+    let secs_of_day = total_secs.rem_euclid(86_400);
+
+    let (year, month, day) = civil_from_days(days);
+    let hours = secs_of_day / 3_600;
+    let mins = (secs_of_day % 3_600) / 60;
+    let secs = secs_of_day % 60;
+
+    format!("{year:04}-{month:02}-{day:02} {hours:02}:{mins:02}:{secs:02} UTC")
+}
+
+/// Signed variant for SQLite rollup timestamps (`<= 0` renders as `"-"`).
+pub fn format_timestamp_utc_i64(epoch_ms: i64) -> String {
+    if epoch_ms <= 0 {
+        return String::from("-");
+    }
+    format_timestamp_utc(epoch_ms as u64)
+}
+
+/// Converts days since `1970-01-01` into `(year, month, day)` using Howard Hinnant's civil calendar math.
+const fn civil_from_days(days_since_epoch: i64) -> (i64, u64, u64) {
+    let z = days_since_epoch + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + if m <= 2 { 1 } else { 0 };
+    (year, m, d)
+}
+
 /// Truncates `text` to at most `max_chars` Unicode scalar values, appending `...` when shortened.
 ///
 /// Always slices on `.chars()` boundaries so multibyte UTF-8 text never panics.
@@ -87,5 +128,20 @@ mod tests {
         assert_eq!(truncate_ellipsis("abcdef", 0), "");
         // Multibyte UTF-8 check: would panic with naive `&text[..max]`
         assert_eq!(truncate_ellipsis("net🚀scope", 7), "net🚀...");
+    }
+
+    #[test]
+    fn utc_timestamp_formatting_matches_epoch_calendar() {
+        assert_eq!(format_timestamp_utc(0), "-");
+        assert_eq!(format_timestamp_utc_i64(-10), "-");
+        assert_eq!(format_timestamp_utc(1_000), "1970-01-01 00:00:01 UTC");
+        assert_eq!(
+            format_timestamp_utc(1_700_000_000_000),
+            "2023-11-14 22:13:20 UTC"
+        );
+        assert_eq!(
+            format_timestamp_utc_i64(1_797_292_800_000),
+            "2026-12-15 00:00:00 UTC"
+        );
     }
 }

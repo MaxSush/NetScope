@@ -13,11 +13,14 @@ use futures::StreamExt;
 use netscope_core::config::ClientConfig;
 use netscope_core::format::{format_bytes, format_duration_ms, truncate_ellipsis};
 use netscope_core::ipc::{IpcClient, IpcClientConfig};
+use netscope_core::model::ConnectionHealth;
 use netscope_core::state::StreamEvent;
 use netscope_core::storage::DatabaseReader;
 use tokio::sync::{mpsc, watch};
+use tracing_appender::non_blocking::WorkerGuard;
+use tracing_subscriber::EnvFilter;
 
-use crate::app::App;
+use crate::app::{App, HistoryBundle};
 use crate::cli::Cli;
 use crate::terminal::TerminalGuard;
 
@@ -26,6 +29,26 @@ const MAX_RENDER_INTERVAL: Duration = Duration::from_millis(120);
 #[tokio::main]
 async fn main() -> ExitCode {
     let cli = Cli::parse();
+
+    let _log_guard = match init_logging(cli.log_file.as_deref()) {
+        Ok(guard) => guard,
+        Err(err) => {
+            eprintln!("Failed to initialize log file: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    tracing::info!(
+        offline = cli.offline,
+        dump_db = cli.dump_db,
+        stream_raw = cli.stream_raw,
+        "Starting netscope-tui"
+    );
+
+    if cli.offline && cli.stream_raw {
+        eprintln!("Configuration error: --offline cannot be combined with --stream-raw");
+        return ExitCode::FAILURE;
+    }
 
     let config = match ClientConfig::resolve(
         cli.config.as_deref(),
@@ -54,11 +77,19 @@ async fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
-    let socket_path = match config.require_socket_path() {
-        Ok(path) => path.to_path_buf(),
-        Err(err) => {
+    let socket_path = if cli.offline {
+        if let Err(err) = config.require_database_path() {
             eprintln!("Configuration error: {err}");
             return ExitCode::FAILURE;
+        }
+        None
+    } else {
+        match config.require_socket_path() {
+            Ok(path) => Some(path.to_path_buf()),
+            Err(err) => {
+                eprintln!("Configuration error: {err}");
+                return ExitCode::FAILURE;
+            }
         }
     };
 
@@ -68,7 +99,10 @@ async fn main() -> ExitCode {
     }
 
     if cli.stream_raw {
-        run_stream_raw(socket_path, config.database_path).await;
+        let Some(sock) = socket_path else {
+            return ExitCode::FAILURE;
+        };
+        run_stream_raw(sock, config.database_path).await;
         return ExitCode::SUCCESS;
     }
 
@@ -79,31 +113,97 @@ async fn main() -> ExitCode {
     )
     .await
     {
+        tracing::error!(error = %err, "Terminal UI terminated with error");
         eprintln!("Terminal UI error: {err}");
         return ExitCode::FAILURE;
     }
 
+    tracing::info!("netscope-tui exited cleanly");
     ExitCode::SUCCESS
 }
 
+fn init_logging(
+    log_file: Option<&Path>,
+) -> Result<Option<WorkerGuard>, Box<dyn std::error::Error>> {
+    let Some(path) = log_file else {
+        return Ok(None);
+    };
+
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent)?;
+    }
+
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)?;
+    let (non_blocking, guard) = tracing_appender::non_blocking(file);
+
+    let filter = EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| EnvFilter::new("netscope_tui=info,netscope_core=info"));
+
+    tracing_subscriber::fmt()
+        .with_writer(non_blocking)
+        .with_ansi(false)
+        .with_env_filter(filter)
+        .init();
+
+    Ok(Some(guard))
+}
+
 async fn run_tui(
-    socket_path: PathBuf,
+    socket_path: Option<PathBuf>,
     database_path: Option<PathBuf>,
     refresh_interval: Duration,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut term = TerminalGuard::enter()?;
     let mut app = App::new();
+    app.set_database_available(database_path.is_some());
 
     let (tx, mut rx) = mpsc::channel::<StreamEvent>(2048);
+    // Keep one sender handle alive in this task so `rx.recv()` does not break
+    // out of `tokio::select!` after one-shot `--offline` loading finishes.
+    let _keep_stream_tx = tx.clone();
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
 
-    let client = IpcClient::new(IpcClientConfig {
-        socket_path,
-        database_path,
-    });
-    let worker = tokio::spawn(async move {
-        client.run(tx, shutdown_rx).await;
-    });
+    let worker = if let Some(sock) = socket_path {
+        let client = IpcClient::new(IpcClientConfig {
+            socket_path: sock,
+            database_path: database_path.clone(),
+        });
+        Some(tokio::spawn(async move {
+            client.run(tx, shutdown_rx).await;
+        }))
+    } else {
+        let db_for_offline = database_path.clone();
+        tokio::spawn(async move {
+            if let Some(db_path) = db_for_offline {
+                match load_snapshot_for_offline(db_path).await {
+                    Ok(snap) => {
+                        let _ = tx.send(StreamEvent::SnapshotLoaded(snap)).await;
+                        let _ = tx
+                            .send(StreamEvent::HealthChanged(
+                                ConnectionHealth::OfflineDbOnly {
+                                    reason: String::from("--offline"),
+                                },
+                            ))
+                            .await;
+                    }
+                    Err(err) => {
+                        let _ = tx
+                            .send(StreamEvent::HealthChanged(
+                                ConnectionHealth::OfflineDbOnly { reason: err },
+                            ))
+                            .await;
+                    }
+                }
+            }
+        });
+        None
+    };
+
+    let (hist_tx, mut hist_rx) = mpsc::channel::<Result<HistoryBundle, String>>(4);
+    let _keep_hist_tx = hist_tx.clone();
 
     let mut term_events = EventStream::new();
     let mut rate_tick = tokio::time::interval(refresh_interval);
@@ -113,6 +213,18 @@ async fn run_tui(
     let mut needs_redraw = true;
 
     while !app.should_quit {
+        if let Some(db_path) = database_path
+            .as_ref()
+            .filter(|_| app.take_history_reload_request())
+        {
+            let db_clone = db_path.clone();
+            let tx_clone = hist_tx.clone();
+            tokio::spawn(async move {
+                let res = load_history_bundle_async(db_clone).await;
+                let _ = tx_clone.send(res).await;
+            });
+        }
+
         if needs_redraw && last_draw.elapsed() >= MAX_RENDER_INTERVAL {
             term.draw(|frame| ui::render(frame, &mut app))?;
             last_draw = Instant::now();
@@ -124,7 +236,6 @@ async fn run_tui(
                 match maybe_term {
                     Some(Ok(Event::Key(key))) => {
                         app.handle_key(key);
-                        // Redraw immediately on interactive key input.
                         last_draw = Instant::now()
                             .checked_sub(MAX_RENDER_INTERVAL)
                             .unwrap_or_else(Instant::now);
@@ -144,27 +255,99 @@ async fn run_tui(
                 let Some(ev) = maybe_stream else {
                     break;
                 };
+                log_stream_milestone(&ev);
                 app.apply_stream_event(ev);
-                // Coalesce burst events (such as initial replay) before drawing.
                 for _ in 0..256 {
                     match rx.try_recv() {
-                        Ok(more) => app.apply_stream_event(more),
+                        Ok(more) => {
+                            log_stream_milestone(&more);
+                            app.apply_stream_event(more);
+                        }
                         Err(_) => break,
                     }
                 }
-                needs_redraw = true;
+                if !app.is_paused() {
+                    needs_redraw = true;
+                }
+            }
+            maybe_hist = hist_rx.recv() => {
+                if let Some(res) = maybe_hist {
+                    if let Err(ref err) = res {
+                        tracing::warn!(error = %err, "Failed loading SQLite history bundle");
+                    } else {
+                        tracing::info!("Loaded SQLite history bundle");
+                    }
+                    app.apply_history_result(res);
+                    needs_redraw = true;
+                }
             }
             _ = rate_tick.tick() => {
                 app.on_rate_tick();
-                needs_redraw = true;
+                if !app.is_paused() {
+                    needs_redraw = true;
+                }
             }
         }
     }
 
     let _ = shutdown_tx.send(true);
-    let _ = worker.await;
+    if let Some(handle) = worker {
+        let _ = handle.await;
+    }
     drop(term);
     Ok(())
+}
+
+fn log_stream_milestone(event: &StreamEvent) {
+    match event {
+        StreamEvent::HealthChanged(h) => tracing::info!(health = %h, "Stream health changed"),
+        StreamEvent::SnapshotLoaded(s) => tracing::info!(
+            instance_id = s.instance_id,
+            watermark = s.committed_watermark,
+            procs = s.processes.len(),
+            flows = s.active_flows.len(),
+            "Loaded SQLite snapshot"
+        ),
+        StreamEvent::StateReset => tracing::warn!("Daemon instance changed; state reset"),
+        StreamEvent::DaemonConnected(h) => {
+            tracing::info!(pid = h.daemon_pid, seq = h.current_seq, "Daemon connected")
+        }
+        StreamEvent::ProcessEvent(_) | StreamEvent::FlowDelta(_) | StreamEvent::Heartbeat(_) => {}
+    }
+}
+
+async fn load_snapshot_for_offline(
+    db_path: PathBuf,
+) -> Result<netscope_core::storage::snapshot::DatabaseSnapshot, String> {
+    tokio::task::spawn_blocking(move || {
+        let mut reader = DatabaseReader::open_read_only(&db_path).map_err(|e| e.to_string())?;
+        reader.load_snapshot().map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("snapshot task panicked: {e}"))?
+}
+
+async fn load_history_bundle_async(db_path: PathBuf) -> Result<HistoryBundle, String> {
+    tokio::task::spawn_blocking(move || {
+        let reader = DatabaseReader::open_read_only(&db_path).map_err(|e| e.to_string())?;
+        Ok(HistoryBundle {
+            closed_flows: reader.recent_closed_flows(200).map_err(|e| e.to_string())?,
+            process_hourly: reader
+                .process_hourly_bandwidth(0, 200)
+                .map_err(|e| e.to_string())?,
+            process_daily: reader
+                .process_daily_bandwidth(0, 100)
+                .map_err(|e| e.to_string())?,
+            interface_hourly: reader
+                .interface_hourly_bandwidth(0, 200)
+                .map_err(|e| e.to_string())?,
+            interface_daily: reader
+                .interface_daily_bandwidth(0, 100)
+                .map_err(|e| e.to_string())?,
+        })
+    })
+    .await
+    .map_err(|e| format!("history task panicked: {e}"))?
 }
 
 async fn run_stream_raw(socket_path: PathBuf, database_path: Option<PathBuf>) {

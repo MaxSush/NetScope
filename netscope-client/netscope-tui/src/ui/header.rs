@@ -6,20 +6,21 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph};
 
-use crate::app::{App, sort_label};
+use crate::app::App;
 use crate::ui::theme;
 
 pub fn render(frame: &mut Frame<'_>, area: Rect, app: &App) {
-    let health = app.state.health();
-    let status = app.state.daemon_status();
-    let (active_flows, idle_flows, _closed) = app.state.flow_counts();
-    let total_rates = app.state.total_rates();
-    let total_stats = app.state.total_stats();
+    let state = app.display_state();
+    let health = state.health();
+    let status = state.daemon_status();
+    let (active_flows, idle_flows, _closed) = state.flow_counts();
+    let total_rates = state.total_rates();
+    let total_stats = state.total_stats();
 
     let pid_text = status
         .map(|s| s.daemon_pid.to_string())
         .unwrap_or_else(|| String::from("-"));
-    let uptime_text = format_duration_ms(app.live_uptime_ms());
+    let uptime_text = format_duration_ms(app.display_uptime_ms());
     let seq_text = status
         .map(|s| format!("#{} (db #{})", s.current_seq, s.committed_watermark))
         .unwrap_or_else(|| String::from("-"));
@@ -29,7 +30,7 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, app: &App) {
         SortDirection::Ascending => "▲",
     };
 
-    let line1 = Line::from(vec![
+    let mut line1_spans = vec![
         Span::styled(
             " NetScope TUI ",
             Style::default()
@@ -38,11 +39,22 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, app: &App) {
         ),
         Span::raw("│ "),
         Span::styled(format!("[{health}]"), theme::health_style(health)),
-        Span::raw(format!(
-            " │ PID: {pid_text} │ Uptime: {uptime_text} │ Procs: {} │ Flows: {active_flows} act, {idle_flows} idl │ Seq: {seq_text}",
-            app.state.process_count(),
-        )),
-    ]);
+    ];
+
+    if app.is_paused() {
+        line1_spans.push(Span::raw(" "));
+        line1_spans.push(Span::styled(" [PAUSED] ", theme::paused_badge_style()));
+    }
+
+    line1_spans.push(Span::raw(format!(
+        " │ PID: {pid_text} │ Uptime: {uptime_text} │ Procs: {} │ Flows: {active_flows} act, {idle_flows} idl │ Seq: {seq_text}",
+        state.process_count(),
+    )));
+
+    let filter_badge = app
+        .normalized_query()
+        .map(|q| format!(" │ Filter: \"{q}\""))
+        .unwrap_or_default();
 
     let line2 = Line::from(vec![
         Span::raw(" Total: "),
@@ -65,13 +77,16 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, app: &App) {
             ),
             Style::default().add_modifier(Modifier::BOLD),
         ),
-        Span::raw(format!("   │ Sort: {} {arrow}", sort_label(app.sort_by),)),
+        Span::raw(format!(
+            "   │ Sort: {} {arrow}{filter_badge}",
+            app.active_sort_label(),
+        )),
     ]);
 
     let block = Block::default()
         .borders(Borders::ALL)
         .border_style(Style::default().fg(Color::DarkGray));
 
-    let paragraph = Paragraph::new(vec![line1, line2]).block(block);
+    let paragraph = Paragraph::new(vec![Line::from(line1_spans), line2]).block(block);
     frame.render_widget(paragraph, area);
 }

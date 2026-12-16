@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 
 /// Resolves Linux interface indices (`ifindex`) from `FLOW_DELTA` into names (`enp0s3`, `lo`).
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct InterfaceResolver {
     cache: HashMap<u32, String>,
 }
