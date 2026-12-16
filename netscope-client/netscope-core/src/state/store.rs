@@ -263,12 +263,7 @@ impl NetscopeState {
             .filter(|f| allowed.contains(&f.key.process))
             .collect();
 
-        matching.sort_by(|a, b| {
-            b.stats
-                .total_bytes()
-                .cmp(&a.stats.total_bytes())
-                .then_with(|| b.last_seen_ms.cmp(&a.last_seen_ms))
-        });
+        matching.sort_by(|a, b| a.cmp_live_priority(b));
         matching
     }
 
@@ -744,5 +739,59 @@ mod tests {
         assert_eq!(summaries[1].interface_name, "lo");
         assert_eq!(summaries[1].idle_flows, 1);
         assert!(frozen.flow(&k1).is_some());
+    }
+
+    #[test]
+    fn flows_for_process_sorts_by_state_then_total_usage() {
+        let mut state = NetscopeState::new();
+        let proc_key = ProcessKey::new(42, 1000);
+
+        let make_key = |port: u16| CanonicalFlowKey {
+            process: proc_key,
+            protocol: Protocol::Tcp,
+            local: Endpoint::new(IpAddr::V4(Ipv4Addr::new(10, 0, 2, 15)), port),
+            remote: Endpoint::new(IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)), 443),
+        };
+        let make_flow = |port: u16, up: u64, down: u64, flow_state: FlowState| FlowRecord {
+            key: make_key(port),
+            db_flow_id: None,
+            ipc_flow_id: Some(u64::from(port)),
+            hostname: None,
+            ifindex: 2,
+            interface_name: Some(String::from("enp0s3")),
+            stats: TrafficCounters {
+                upload_bytes: up,
+                download_bytes: down,
+                upload_packets: 1,
+                download_packets: 1,
+            },
+            first_seen_ms: 10,
+            last_seen_ms: 20,
+            state: flow_state,
+            close_reason: CloseReason::NotClosed,
+        };
+
+        let snap = DatabaseSnapshot {
+            schema_version: 4,
+            instance_id: 1,
+            committed_watermark: 1,
+            daemon_pid: 10,
+            started_at_ms: 1000,
+            processes: vec![],
+            active_flows: vec![
+                // Closed flow has the highest bytes overall, but must still appear last.
+                make_flow(1001, 50_000, 50_000, FlowState::Closed),
+                make_flow(1002, 500, 1_500, FlowState::Idle),
+                make_flow(1003, 100, 200, FlowState::Active),
+                make_flow(1004, 3_000, 1_000, FlowState::Active),
+                make_flow(1005, 5_000, 5_000, FlowState::Idle),
+            ],
+        };
+
+        state.apply_stream_event(StreamEvent::SnapshotLoaded(snap));
+
+        let ordered = state.flows_for_process(proc_key, true);
+        let ports: Vec<u16> = ordered.iter().map(|f| f.key.local.port).collect();
+        assert_eq!(ports, vec![1004, 1003, 1005, 1002, 1001]);
     }
 }

@@ -432,12 +432,7 @@ impl App {
             Some(proc_key) => state.flows_for_process(proc_key, true),
             None => {
                 let mut all: Vec<&FlowRecord> = state.all_flows().collect();
-                all.sort_by(|a, b| {
-                    b.stats
-                        .total_bytes()
-                        .cmp(&a.stats.total_bytes())
-                        .then_with(|| b.last_seen_ms.cmp(&a.last_seen_ms))
-                });
+                all.sort_by(|a, b| a.cmp_live_priority(b));
                 all
             }
         };
@@ -1349,5 +1344,72 @@ mod tests {
         assert_eq!(app.active_tab, ActiveTab::History);
         app.handle_key(key_press(KeyCode::Tab));
         assert_eq!(app.history_section, HistorySection::ProcessHourly);
+    }
+
+    #[test]
+    fn live_flow_pane_always_sorts_by_state_then_total_usage() {
+        let mut app = App::new();
+        let proc_key = ProcessKey::new(777, 1000);
+
+        app.apply_stream_event(StreamEvent::ProcessEvent(ProcessEventFrame {
+            seq: 1,
+            change_type: ProcessChangeType::Created,
+            key: proc_key,
+            end_time: None,
+            parent: None,
+            name: String::from("curl"),
+            exe_path: String::from("/usr/bin/curl"),
+        }));
+
+        let mut add_flow =
+            |seq: u64, flow_id: u64, port: u16, up: u64, down: u64, st: FlowState| {
+                app.apply_stream_event(StreamEvent::FlowDelta(FlowDeltaFrame {
+                    seq,
+                    change_type: FlowChangeType::Created,
+                    flow_id,
+                    pid: 777,
+                    process_start_time: 1000,
+                    source: Endpoint::new(IpAddr::V4(Ipv4Addr::new(10, 0, 2, 15)), port),
+                    destination: Endpoint::new(IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)), 443),
+                    protocol: Protocol::Tcp,
+                    stats: TrafficCounters {
+                        upload_bytes: up,
+                        download_bytes: down,
+                        upload_packets: 1,
+                        download_packets: 1,
+                    },
+                    first_seen_ms: 10,
+                    last_seen_ms: 20,
+                    state: st,
+                    close_reason: CloseReason::NotClosed,
+                    hostname: String::new(),
+                    ifindex: 2,
+                }));
+            };
+
+        add_flow(2, 1, 5001, 10_000, 10_000, FlowState::Closed);
+        add_flow(3, 2, 5002, 500, 1_000, FlowState::Idle);
+        add_flow(4, 3, 5003, 100, 200, FlowState::Active);
+        add_flow(5, 4, 5004, 2_000, 3_000, FlowState::Active);
+        add_flow(6, 5, 5005, 4_000, 1_000, FlowState::Idle);
+
+        // Toggle sort keys (`s` / `S`) — Live Monitor flow pane must remain state -> usage sorted.
+        app.handle_key(key_press(KeyCode::Char('s')));
+        app.handle_key(key_press(KeyCode::Char('S')));
+
+        let all_ports: Vec<u16> = app
+            .filtered_live_flows()
+            .iter()
+            .map(|f| f.key.local.port)
+            .collect();
+        assert_eq!(all_ports, vec![5004, 5003, 5005, 5002, 5001]);
+
+        app.selected_process = Some(proc_key);
+        let proc_ports: Vec<u16> = app
+            .filtered_live_flows()
+            .iter()
+            .map(|f| f.key.local.port)
+            .collect();
+        assert_eq!(proc_ports, vec![5004, 5003, 5005, 5002, 5001]);
     }
 }
