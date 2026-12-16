@@ -7,7 +7,7 @@ use ratatui::widgets::{Block, Borders, Sparkline};
 use crate::app::App;
 
 pub fn render(frame: &mut Frame<'_>, area: Rect, app: &App) {
-    let history = app.state.sparkline_history();
+    let history = app.display_state().sparkline_history();
 
     let up_samples: Vec<u64> = history.iter().map(|s| s.total.upload_bps).collect();
     let down_samples: Vec<u64> = history.iter().map(|s| s.total.download_bps).collect();

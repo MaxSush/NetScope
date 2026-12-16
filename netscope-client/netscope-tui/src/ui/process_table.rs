@@ -29,7 +29,18 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
         .map(|row| build_row(row, &app.expanded))
         .collect();
 
-    let title = format!(" Processes ({}) ", rows_data.len());
+    let empty_badge = if app.hide_zero_processes {
+        ""
+    } else {
+        " [all procs]"
+    };
+    let title = match app.normalized_query() {
+        Some(q) => format!(
+            " Processes ({}) [filter: {q}]{empty_badge} ",
+            rows_data.len()
+        ),
+        None => format!(" Processes ({}){empty_badge} ", rows_data.len()),
+    };
 
     let widths = [
         Constraint::Length(7),

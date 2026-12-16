@@ -1,6 +1,6 @@
 use std::fmt;
 
-use super::process::ProcessKey;
+use super::process::{ProcessKey, TrafficCounters, TrafficRates};
 
 /// Metadata about the active or last-known `netscoped` daemon instance.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,4 +58,16 @@ pub struct InterfaceBandwidthRollup {
     pub rx_bytes: u64,
     pub tx_packets: u64,
     pub rx_packets: u64,
+}
+
+/// Aggregated live and cumulative view for a single network interface.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InterfaceSummary {
+    pub interface_name: String,
+    pub active_flows: usize,
+    pub idle_flows: usize,
+    pub closed_flows: usize,
+    pub process_count: usize,
+    pub stats: TrafficCounters,
+    pub rates: TrafficRates,
 }

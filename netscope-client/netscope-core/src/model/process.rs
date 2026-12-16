@@ -141,7 +141,7 @@ pub struct ProcessSummary {
 mod tests {
     use super::*;
 
-    #[expect(dead_code)]
+    #[test]
     fn optional_parent_requires_both_non_zero() {
         assert_eq!(ProcessKey::from_optional_parent(0, 0), None);
         assert_eq!(ProcessKey::from_optional_parent(42, 0), None);

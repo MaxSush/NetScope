@@ -3,8 +3,8 @@ use std::time::Instant;
 
 use crate::ipc::{FlowDeltaFrame, ProcessChangeType, ProcessEventFrame};
 use crate::model::{
-    CanonicalFlowKey, ConnectionHealth, DaemonStatus, FlowRecord, FlowState, ProcessInfo,
-    ProcessKey, TrafficCounters, TrafficRates,
+    CanonicalFlowKey, ConnectionHealth, DaemonStatus, FlowRecord, FlowState, InterfaceSummary,
+    ProcessInfo, ProcessKey, TrafficCounters, TrafficRates,
 };
 use crate::net::InterfaceResolver;
 use crate::state::StreamEvent;
@@ -22,7 +22,7 @@ struct StoredProcess {
 }
 
 /// Complete client-side mirror of `netscoped`'s processes, flows, rates, and health.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct NetscopeState {
     health: ConnectionHealth,
     daemon_status: Option<DaemonStatus>,
@@ -166,6 +166,81 @@ impl NetscopeState {
 
     pub fn all_flows(&self) -> impl Iterator<Item = &FlowRecord> {
         self.flows.values()
+    }
+
+    pub fn flow(&self, key: &CanonicalFlowKey) -> Option<&FlowRecord> {
+        self.flows.get(key)
+    }
+
+    /// Aggregates active/idle/closed flows, process counts, byte totals, and live rates per interface.
+    pub fn interface_summaries(&self) -> Vec<InterfaceSummary> {
+        struct Accum {
+            active: usize,
+            idle: usize,
+            closed: usize,
+            procs: HashSet<ProcessKey>,
+            stats: TrafficCounters,
+        }
+
+        let mut map: HashMap<&str, Accum> = HashMap::new();
+        for flow in self.flows.values() {
+            let name = flow.interface_name.as_deref().unwrap_or("(unresolved)");
+            let acc = map.entry(name).or_insert_with(|| Accum {
+                active: 0,
+                idle: 0,
+                closed: 0,
+                procs: HashSet::new(),
+                stats: TrafficCounters::default(),
+            });
+            acc.procs.insert(flow.key.process);
+            acc.stats.accumulate(&flow.stats);
+            match flow.state {
+                FlowState::Active => acc.active += 1,
+                FlowState::Idle => acc.idle += 1,
+                FlowState::Closed => acc.closed += 1,
+            }
+        }
+
+        // Preserve interfaces with recent rate samples even if all flows were cleared.
+        for name in self.rate_tracker.interface_rates().keys() {
+            map.entry(name.as_str()).or_insert_with(|| Accum {
+                active: 0,
+                idle: 0,
+                closed: 0,
+                procs: HashSet::new(),
+                stats: TrafficCounters::default(),
+            });
+        }
+
+        let mut out: Vec<InterfaceSummary> = map
+            .into_iter()
+            .map(|(name, acc)| {
+                let rates = self
+                    .rate_tracker
+                    .interface_rates()
+                    .get(name)
+                    .copied()
+                    .unwrap_or_default();
+                InterfaceSummary {
+                    interface_name: name.to_owned(),
+                    active_flows: acc.active,
+                    idle_flows: acc.idle,
+                    closed_flows: acc.closed,
+                    process_count: acc.procs.len(),
+                    stats: acc.stats,
+                    rates,
+                }
+            })
+            .collect();
+
+        out.sort_by(|a, b| {
+            b.rates
+                .total_bps()
+                .cmp(&a.rates.total_bps())
+                .then_with(|| b.stats.total_bytes().cmp(&a.stats.total_bytes()))
+                .then_with(|| a.interface_name.cmp(&b.interface_name))
+        });
+        out
     }
 
     pub fn flows_for_process(
@@ -592,5 +667,82 @@ mod tests {
             state.process_info(proc_key).unwrap().name,
             "systemd-resolve"
         );
+    }
+
+    #[test]
+    fn aggregates_interface_summaries_and_supports_cloning() {
+        let mut state = NetscopeState::new();
+        let p1 = ProcessKey::new(100, 1000);
+        let k1 = CanonicalFlowKey {
+            process: p1,
+            protocol: Protocol::Tcp,
+            local: Endpoint::new(IpAddr::V4(Ipv4Addr::new(10, 0, 2, 15)), 40000),
+            remote: Endpoint::new(IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)), 443),
+        };
+        let k2 = CanonicalFlowKey {
+            process: ProcessKey::new(200, 2000),
+            protocol: Protocol::Udp,
+            local: Endpoint::new(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)), 5353),
+            remote: Endpoint::new(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)), 53),
+        };
+
+        let snap = DatabaseSnapshot {
+            schema_version: 4,
+            instance_id: 77,
+            committed_watermark: 1,
+            daemon_pid: 500,
+            started_at_ms: 1_700_000_000_000,
+            processes: vec![],
+            active_flows: vec![
+                FlowRecord {
+                    key: k1,
+                    db_flow_id: Some(1),
+                    ipc_flow_id: None,
+                    hostname: None,
+                    ifindex: 2,
+                    interface_name: Some(String::from("enp0s3")),
+                    stats: TrafficCounters {
+                        upload_bytes: 500,
+                        download_bytes: 1500,
+                        upload_packets: 5,
+                        download_packets: 10,
+                    },
+                    first_seen_ms: 100,
+                    last_seen_ms: 200,
+                    state: FlowState::Active,
+                    close_reason: CloseReason::NotClosed,
+                },
+                FlowRecord {
+                    key: k2,
+                    db_flow_id: Some(2),
+                    ipc_flow_id: None,
+                    hostname: None,
+                    ifindex: 1,
+                    interface_name: Some(String::from("lo")),
+                    stats: TrafficCounters {
+                        upload_bytes: 64,
+                        download_bytes: 64,
+                        upload_packets: 1,
+                        download_packets: 1,
+                    },
+                    first_seen_ms: 100,
+                    last_seen_ms: 200,
+                    state: FlowState::Idle,
+                    close_reason: CloseReason::NotClosed,
+                },
+            ],
+        };
+
+        state.apply_stream_event(StreamEvent::SnapshotLoaded(snap));
+        let frozen = state.clone();
+
+        let summaries = frozen.interface_summaries();
+        assert_eq!(summaries.len(), 2);
+        assert_eq!(summaries[0].interface_name, "enp0s3");
+        assert_eq!(summaries[0].active_flows, 1);
+        assert_eq!(summaries[0].stats.total_bytes(), 2000);
+        assert_eq!(summaries[1].interface_name, "lo");
+        assert_eq!(summaries[1].idle_flows, 1);
+        assert!(frozen.flow(&k1).is_some());
     }
 }
