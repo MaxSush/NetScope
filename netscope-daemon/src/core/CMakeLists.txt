@@ -9,6 +9,7 @@ add_library(NetScopeCore STATIC
    "format/ByteFormatter.cpp" "format/ByteFormatter.h" 
    "utilities/Expected.h"
    "config/Config.h" "config/ConfigLoader.cpp"
+   "config/RuntimeInfo.h" "config/RuntimeInfo.cpp"
 )
 
 target_include_directories(NetScopeCore

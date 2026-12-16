@@ -62,6 +62,9 @@ namespace netscope
 		size_t ipcQueueCapacity = 16384;
 		Seconds heartbeatInterval{ 5 };
 
+		// Metadata (last loaded TOML config file path, if any)
+		std::string loadedConfigPath;
+
 	private:
 		static std::optional<Config> s_instance;
 	};

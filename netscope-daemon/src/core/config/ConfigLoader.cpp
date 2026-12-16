@@ -18,6 +18,7 @@ namespace netscope
 		{
 			LOG_INFO("Loading system config: {}", systemPath);
 			ApplyFile(config, systemPath);
+			config.loadedConfigPath = fs::absolute(systemPath).lexically_normal().string();
 		}
 
 		// PER-USER CONFIG
@@ -40,6 +41,7 @@ namespace netscope
 		{
 			LOG_INFO("Loading user config: {}", userPath);
 			ApplyFile(config, userPath);
+			config.loadedConfigPath = fs::absolute(userPath).lexically_normal().string();
 		}
 
 		// CLI OVERRIDE
@@ -49,6 +51,7 @@ namespace netscope
 			{
 				LOG_INFO("Loading override config: {}", overridePath.value());
 				ApplyFile(config, overridePath.value());
+				config.loadedConfigPath = fs::absolute(overridePath.value()).lexically_normal().string();
 			}
 			else
 			{
