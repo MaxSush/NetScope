@@ -1878,3 +1878,69 @@ TEST_F(Phase2HardeningTest, CrashRestartIntegrationAndSocketPermissions)
 		db3.Close();
 	}
 }
+
+// ── Test 22 ──
+TEST_F(Phase2HardeningTest, LiveDailyBandwidthUpdatesAlongsideHourlyAndRetentionReconcilesToday)
+{
+	Config cfg;
+	cfg.persistenceBatchDelay = Milliseconds(10);
+	cfg.persistenceBatchSize = 10;
+	cfg.hourlyRetentionDays = 7;
+	Config::Initialize(cfg);
+
+	storage::SQLiteDatabase db;
+	ASSERT_TRUE(db.Open(TempPath("live_daily.db")));
+	storage::SchemaManager schema;
+	ASSERT_TRUE(schema.Initialize(db));
+
+	hostname::DnsCache dnsCache;
+	hostname::RdnsResolver rdns(dnsCache);
+	storage::PersistenceService persistence(db, dnsCache, rdns);
+
+	uint32_t validIf = FindValidIfindex();
+	ASSERT_GT(validIf, 0u);
+
+	auto ev1 = MakeFlowCreated(1, 3100, 54001, 400, validIf);
+	auto ev2 = MakeFlowUpdated(1, 3100, 54001, 1000, validIf);
+	ev2.flowSnapshot.lastSeen = ev1.flowSnapshot.lastSeen;
+
+	const int64_t eventMs = ToUnixMilliseconds(ev1.flowSnapshot.lastSeen);
+	const int64_t todayStart = (eventMs / 86400000) * 86400000;
+	const int64_t yesterdayStart = todayStart - 86400000;
+
+	persistence.OnOrderedEvent(processing::SequencedEvent{ 1, std::move(ev1) });
+	persistence.OnOrderedEvent(processing::SequencedEvent{ 2, std::move(ev2) });
+	EXPECT_TRUE(persistence.Run());
+
+	// Daily tables must be populated live right after PersistBatch(), without waiting for RunRetention()
+	EXPECT_EQ(QueryScalarInt(db, "SELECT upload_bytes FROM bandwidth_hourly;"), 1000);
+	EXPECT_EQ(QueryScalarInt(db, "SELECT upload_bytes FROM bandwidth_daily WHERE day_timestamp=" + std::to_string(todayStart) + ";"), 1000);
+	EXPECT_EQ(QueryScalarInt(db, "SELECT tx_bytes FROM bandwidth_interface_hourly;"), 1000);
+	EXPECT_EQ(QueryScalarInt(db, "SELECT tx_bytes FROM bandwidth_interface_daily WHERE day_timestamp=" + std::to_string(todayStart) + ";"), 1000);
+
+	// Seed an unrolled yesterday hour row and run retention:
+	// yesterday must roll up, and today must stay reconciled at 1000 (not doubled).
+	auto procId = QueryScalarInt(db, "SELECT process_id FROM processes WHERE pid=3100;");
+	ASSERT_TRUE(procId.has_value());
+	auto ifaceName = QueryScalarText(db, "SELECT interface_name FROM bandwidth_interface_hourly LIMIT 1;");
+	ASSERT_TRUE(ifaceName.has_value());
+
+	ASSERT_TRUE(db.Execute(
+		"INSERT INTO bandwidth_hourly (process_id, hour_timestamp, upload_bytes, download_bytes, flow_count) VALUES (" +
+		std::to_string(*procId) + ", " + std::to_string(yesterdayStart + 3600000) + ", 250, 500, 1);"));
+	ASSERT_TRUE(db.Execute(
+		"INSERT INTO bandwidth_interface_hourly (interface_name, hour_timestamp, tx_bytes, rx_bytes, tx_packets, rx_packets) VALUES ('" +
+		*ifaceName + "', " + std::to_string(yesterdayStart + 3600000) + ", 250, 500, 2, 3);"));
+
+	persistence.RunRetention();
+
+	EXPECT_EQ(QueryScalarInt(db, "SELECT upload_bytes FROM bandwidth_daily WHERE day_timestamp=" + std::to_string(todayStart) + ";"), 1000);
+	EXPECT_EQ(QueryScalarInt(db, "SELECT tx_bytes FROM bandwidth_interface_daily WHERE day_timestamp=" + std::to_string(todayStart) + ";"), 1000);
+	EXPECT_EQ(QueryScalarInt(db, "SELECT upload_bytes FROM bandwidth_daily WHERE day_timestamp=" + std::to_string(yesterdayStart) + ";"), 250);
+	EXPECT_EQ(QueryScalarInt(db, "SELECT tx_bytes FROM bandwidth_interface_daily WHERE day_timestamp=" + std::to_string(yesterdayStart) + ";"), 250);
+
+	persistence.Stop();
+	EXPECT_FALSE(persistence.Run());
+	rdns.Stop();
+	db.Close();
+}

@@ -122,7 +122,7 @@ namespace netscope::storage
 		hostname::RdnsResolver& m_rdnsResolver;
 
 		InterfaceBandwidthRepository m_interfaceBandwidthRepository;
-		InterfaceResolver m_interfaceResolver;
+		flow::InterfaceResolver m_interfaceResolver;
 
 		std::function<void()> m_onUnhealthy;
 

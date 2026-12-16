@@ -8,9 +8,25 @@
 #include <pipeline/LifecycleContext.h>
 #include <model/ProcessResult.h>
 #include "model/Flow.h"
+#include "net/InterfaceResolver.h"
 
 namespace netscope::flow
 {
+	namespace
+	{
+		void ResolveIfIndexIfMissing(Flow& flow, const IPAddress& destination, InterfaceResolver* resolver)
+		{
+			if (flow.IfIndex() == 0 && resolver != nullptr)
+			{
+				const uint32_t resolved = resolver->ResolveRoute(destination);
+				if (resolved != 0)
+				{
+					flow.SetIfIndex(resolved);
+				}
+			}
+		}
+	}
+
 	Flow* FlowTable::Find(const FlowKey& key)
 	{
 		std::shared_lock lock(m_mutex);
@@ -23,7 +39,7 @@ namespace netscope::flow
 		return nullptr;
 	}
 
-	FlowResult FlowTable::GetOrDefault(const FlowKey& key, const NetworkEvent& event)
+	FlowResult FlowTable::GetOrDefault(const FlowKey& key, const NetworkEvent& event, InterfaceResolver* resolver)
 	{
 		std::lock_guard lock(m_mutex);
 
@@ -43,11 +59,13 @@ namespace netscope::flow
 				change = FlowChange::RESUMED;
 			}
 			it->second.Update(event);
+			ResolveIfIndexIfMissing(it->second, event.destinationAddress, resolver);
 			return { it->second.GetSnapshot(), change };
 		}
 		auto result = m_flows.emplace(key, Flow(event, key));
 		result.first->second.SetFlowId(m_next_flow_id.fetch_add(1));
 		result.first->second.Update(event);
+		ResolveIfIndexIfMissing(result.first->second, event.destinationAddress, resolver);
 		return { result.first->second.GetSnapshot(), FlowChange::CREATED };
 	}
 

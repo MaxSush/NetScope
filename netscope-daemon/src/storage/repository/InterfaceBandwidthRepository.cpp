@@ -21,8 +21,30 @@ namespace netscope::storage
                 rx_packets = rx_packets + excluded.rx_packets;
         )sql";
 
+        return AccumulateBucket(Sql, interfaceName, hourTimestamp, txBytes, rxBytes, txPackets, rxPackets);
+    }
+
+    DatabaseResult InterfaceBandwidthRepository::AccumulateDaily(const std::string& interfaceName, int64_t dayTimestamp, uint64_t txBytes, uint64_t rxBytes, uint64_t txPackets, uint64_t rxPackets)
+    {
+        constexpr auto Sql = R"sql(
+            INSERT INTO bandwidth_interface_daily
+                (interface_name, day_timestamp, tx_bytes, rx_bytes, tx_packets, rx_packets)
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(interface_name, day_timestamp)
+            DO UPDATE SET
+                tx_bytes   = tx_bytes   + excluded.tx_bytes,
+                rx_bytes   = rx_bytes   + excluded.rx_bytes,
+                tx_packets = tx_packets + excluded.tx_packets,
+                rx_packets = rx_packets + excluded.rx_packets;
+        )sql";
+
+        return AccumulateBucket(Sql, interfaceName, dayTimestamp, txBytes, rxBytes, txPackets, rxPackets);
+    }
+
+    DatabaseResult InterfaceBandwidthRepository::AccumulateBucket(const char* sql, const std::string& interfaceName, int64_t bucketTimestamp, uint64_t txBytes, uint64_t rxBytes, uint64_t txPackets, uint64_t rxPackets)
+    {
         std::unique_ptr<Statement> statement;
-        auto result = m_db.Prepare(Sql, statement);
+        auto result = m_db.Prepare(sql, statement);
         if (!result) 
         {
             return result;
@@ -34,7 +56,7 @@ namespace netscope::storage
             return result;
         }
 
-        result = statement->Bind(2, hourTimestamp);    
+        result = statement->Bind(2, bucketTimestamp);    
         if (!result) 
         {
             return result;
@@ -66,7 +88,7 @@ namespace netscope::storage
 
         if (statement->Execute() != StepResult::DONE)
         {
-            return DatabaseResult::Failure(DatabaseStatus::FAILED, DatabaseError::EXECUTE_FAILED, "Failed to accumulate interface hourly bandwidth");
+            return DatabaseResult::Failure(DatabaseStatus::FAILED, DatabaseError::EXECUTE_FAILED, "Failed to accumulate interface bandwidth");
         }
         return DatabaseResult::Ok();
     }

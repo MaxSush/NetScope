@@ -61,17 +61,21 @@ static __always_inline void record_ringbuf_drop(void)
 static __always_inline __u32 read_sk_ifindex(struct sock* sk)
 {
 	struct dst_entry* dst = BPF_CORE_READ(sk, sk_dst_cache);
-	if (!dst)
+	if (dst)
 	{
-		return 0;
+		struct net_device* dev = BPF_CORE_READ(dst, dev);
+		if (dev)
+		{
+			__u32 idx = BPF_CORE_READ(dev, ifindex);
+			if (idx != 0)
+			{
+				return idx;
+			}
+		}
 	}
 
-	struct net_device* dev = BPF_CORE_READ(dst, dev);
-	if (!dev)
-	{
-		return 0;
-	}
-	return BPF_CORE_READ(dev, ifindex);
+	int bound_if = BPF_CORE_READ(sk, __sk_common.skc_bound_dev_if);
+	return bound_if > 0 ? (__u32)bound_if : 0;
 }
 
 static __always_inline int emit_tcp_event(struct sock* sk, __u8 protocol, __u64 bytes, __u8 direction)

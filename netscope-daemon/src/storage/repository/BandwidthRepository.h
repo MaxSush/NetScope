@@ -10,6 +10,8 @@ namespace netscope::storage
 
 		DatabaseResult AccumulateHourly(int64_t processId, int64_t hourTimestamp,
 			uint64_t uploadBytes, uint64_t downloadBytes, uint32_t flowCount);
+		DatabaseResult AccumulateDaily(int64_t processId, int64_t dayTimestamp,
+			uint64_t uploadBytes, uint64_t downloadBytes, uint32_t flowCount);
 
 		DatabaseResult RollUpDaily(int64_t dayTimestamp);
 
@@ -17,6 +19,9 @@ namespace netscope::storage
 		DatabaseResult PurgeDailyBefore(int64_t cutoffTimestamp);
 
 	private:
+		DatabaseResult AccumulateBucket(const char* sql, int64_t processId, int64_t bucketTimestamp,
+			uint64_t uploadBytes, uint64_t downloadBytes, uint32_t flowCount);
+
 		IDatabase& m_db;
 	};
 }

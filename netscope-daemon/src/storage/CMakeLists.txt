@@ -10,7 +10,6 @@ add_library(NetScopeStorage STATIC
     "persistence/PersistenceService.h" "persistence/PersistenceService.cpp" 
     "repository/AppStateRepository.h" "repository/AppStateRepository.cpp"
     "repository/BandwidthRepository.cpp" "repository/BandwidthRepository.h"
-    "net/InterfaceResolver.h" "net/InterfaceResolver.cpp"
     "repository/InterfaceBandwidthRepository.h" "repository/InterfaceBandwidthRepository.cpp"
 )
 
