@@ -4,11 +4,11 @@
 #   sudo /home/maxsush/.vs/netscope-daemon/out/build/linux-debug/app/netscope/netscoped --config /home/maxsush/.vs/netscope-daemon/out/build/linux-debug/app/netscope/netscope.dev.toml
 
 [general]
-database_path = "out/build/linux-debug/app/netscope/netscope.db"
-bpf_object_path = "out/build/linux-debug/app/netscope/packet_monitor.bpf.o"
-hostname_bpf_object_path = "out/build/linux-debug/app/netscope/hostname_capture.bpf.o"
+database_path = "netscope.db"
+bpf_object_path = "packet_monitor.bpf.o"
+hostname_bpf_object_path = "hostname_capture.bpf.o"
 log_level = "info"
-log_file = "out/build/linux-debug/app/netscope/logs/netscope.log"
+log_file = "logs/netscope.log"
 log_max_size_mb = 10
 log_max_files = 3
 raw_queue_capacity = 65536

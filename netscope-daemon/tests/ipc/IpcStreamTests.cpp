@@ -1057,9 +1057,9 @@ TEST_F(IpcStreamServerTest, SlowClientEvictedWithoutDroppingFastClient)
 	for (uint64_t s = 1; s <= kBurst; ++s)
 	{
 		m_server->OnOrderedEvent(processing::SequencedEvent{ s, MakeFlowUpdated(1, 101, 50001, s) });
-		if (s % 1000 == 0)
+		if (s % 250 == 0)
 		{
-			std::this_thread::sleep_for(Milliseconds(20));
+			std::this_thread::sleep_for(Milliseconds(5));
 		}
 	}
 

@@ -37,9 +37,10 @@ int main(int argc, char* argv[])
 		config.logMaxFiles,
 		config.logLevel);
 
-	LOG_INFO("Netscope starting. Database={} BPF={} Log={}",
+	LOG_INFO("Netscope starting. Database={} BPF={} HostnameBPF={} Log={}",
 		config.databasePath,
 		config.bpfObjectPath,
+		config.hostnameBpfObjectPath,
 		config.logFilePath.empty() ? "(stderr only)" : config.logFilePath);
 
 	std::signal(SIGPIPE, SIG_IGN);

@@ -199,15 +199,25 @@ namespace netscope::storage
 			}
 		}
 
-		// 2. Roll up yesterday's hourly bandwidth into daily
+		// 2. Roll up yesterday's (and today's if hourly history is retained) hourly bandwidth into daily
 		int64_t todayStart = (now / 86400000) * 86400000;
 		int64_t yesterdayStart = todayStart - 86400000;
 		res = m_bandwidthRepository.RollUpDaily(yesterdayStart);
 		if (!res)
 		{
-			LOG_ERROR("Retention RollUpDaily failed: {}", res.message);
+			LOG_ERROR("Retention RollUpDaily(yesterday) failed: {}", res.message);
 			m_db.Rollback();
 			return;
+		}
+		if (config.hourlyRetentionDays >= 1)
+		{
+			res = m_bandwidthRepository.RollUpDaily(todayStart);
+			if (!res)
+			{
+				LOG_ERROR("Retention RollUpDaily(today) failed: {}", res.message);
+				m_db.Rollback();
+				return;
+			}
 		}
 
 		// 3. Purge bandwidth data
@@ -255,9 +265,19 @@ namespace netscope::storage
 		res = m_interfaceBandwidthRepository.RollUpDaily(yesterdayStart);
 		if (!res)
 		{
-			LOG_ERROR("Retention interface RollUpDaily failed: {}", res.message);
+			LOG_ERROR("Retention interface RollUpDaily(yesterday) failed: {}", res.message);
 			m_db.Rollback();
 			return;
+		}
+		if (config.hourlyRetentionDays >= 1)
+		{
+			res = m_interfaceBandwidthRepository.RollUpDaily(todayStart);
+			if (!res)
+			{
+				LOG_ERROR("Retention interface RollUpDaily(today) failed: {}", res.message);
+				m_db.Rollback();
+				return;
+			}
 		}
 
 		// 6. Purge interface bandwidth data
@@ -318,12 +338,21 @@ namespace netscope::storage
 
 		auto now = ToUnixMilliseconds(snapshot.lastSeen);
 		int64_t hourStart = (now / 3600000) * 3600000;
+		int64_t dayStart = (now / 86400000) * 86400000;
 
 		auto res = m_bandwidthRepository.AccumulateHourly(
 			processId, hourStart, delta.uploadBytes, delta.downloadBytes, 1);
 		if (!res)
 		{
-			LOG_WARN("Failed to accumulate bandwidth: {}", res.message);
+			LOG_WARN("Failed to accumulate hourly bandwidth: {}", res.message);
+			return res;
+		}
+
+		res = m_bandwidthRepository.AccumulateDaily(
+			processId, dayStart, delta.uploadBytes, delta.downloadBytes, 1);
+		if (!res)
+		{
+			LOG_WARN("Failed to accumulate daily bandwidth: {}", res.message);
 		}
 		return res;
 	}
@@ -873,6 +902,7 @@ namespace netscope::storage
 
 		auto now = ToUnixMilliseconds(snapshot.lastSeen);
 		int64_t hourStart = (now / 3600000) * 3600000;
+		int64_t dayStart = (now / 86400000) * 86400000;
 
 		auto res = m_interfaceBandwidthRepository.AccumulateHourly(
 			interfaceName, hourStart,
@@ -880,7 +910,17 @@ namespace netscope::storage
 			delta.uploadPackets, delta.downloadPackets);
 		if (!res)
 		{
-			LOG_WARN("Failed to accumulate interface bandwidth: {}", res.message);
+			LOG_WARN("Failed to accumulate hourly interface bandwidth: {}", res.message);
+			return res;
+		}
+
+		res = m_interfaceBandwidthRepository.AccumulateDaily(
+			interfaceName, dayStart,
+			delta.uploadBytes, delta.downloadBytes,
+			delta.uploadPackets, delta.downloadPackets);
+		if (!res)
+		{
+			LOG_WARN("Failed to accumulate daily interface bandwidth: {}", res.message);
 		}
 		return res;
 	}

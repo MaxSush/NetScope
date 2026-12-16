@@ -8,6 +8,7 @@
 #include <event/NetworkEvent.h>
 #include <manager/FlowManager.h>
 #include <model/FlowSnapshot.h>
+#include <net/InterfaceResolver.h>
 #include <pipeline/LifecycleContext.h>
 #include <pipeline/ProcessingContext.h>
 #include <pipeline/ProcessingPipeline.h>
@@ -280,5 +281,84 @@ namespace
 			EXPECT_LT(evs[0].seq, evs[1].seq);
 			EXPECT_LT(evs[1].seq, evs[2].seq);
 		}
+	}
+
+	TEST_F(NetworkCoordinatorHierarchyTest, ResolvesUnresolvedUdpIfindexBeforePublishingToCoordinator)
+	{
+		std::mutex mtx;
+		std::unordered_map<uint32_t, FakeProcNode> world = {
+			{ 11417, { 11417, 1, 100, "firefox", "/usr/bin/firefox" } }
+		};
+		Stage2DummyTracker tracker;
+		process::ProcessManager procMgr(tracker, MakeFakeProbe(world, mtx));
+
+		int probeCalls = 0;
+		flow::InterfaceResolver resolver([&](const flow::IPAddress& dst) -> uint32_t
+			{
+				++probeCalls;
+				EXPECT_EQ(dst, MakeIPv4("34.54.185.247"));
+				return 2u;
+			});
+		flow::FlowManager flowMgr(std::move(resolver));
+
+		NetworkCoordinator coord;
+		RecordingSubscriber sub;
+		coord.SubscribeOrdered(sub);
+
+		ProcessingPipeline pipeline(coord);
+		pipeline.AddStage(procMgr);
+		pipeline.AddStage(flowMgr);
+
+		NetworkEvent udpOut{};
+		udpOut.pid = 11417;
+		udpOut.tid = 11417;
+		udpOut.bytes = 1200;
+		udpOut.type = NetworkEventType::PACKET;
+		udpOut.protocol = flow::Protocol::UDP;
+		udpOut.direction = Direction::OUTGOING;
+		udpOut.family = flow::AddressFamily::IPv4;
+		udpOut.sourceAddress = MakeIPv4("0.0.0.0");
+		udpOut.destinationAddress = MakeIPv4("34.54.185.247");
+		udpOut.sourcePort = 43149;
+		udpOut.destinationPort = 443;
+		udpOut.ifindex = 0;
+
+		pipeline.Process(udpOut);
+		auto evs1 = sub.TakeEvents();
+		ASSERT_EQ(evs1.size(), 2u);
+		ASSERT_TRUE(std::holds_alternative<FlowCreatedEvent>(evs1[1].event));
+		EXPECT_EQ(std::get<FlowCreatedEvent>(evs1[1].event).flowSnapshot.ifindex, 2u);
+		EXPECT_EQ(probeCalls, 1);
+
+		NetworkEvent udpIn = udpOut;
+		udpIn.direction = Direction::INCOMMING;
+		udpIn.bytes = 640;
+		pipeline.Process(udpIn);
+		auto evs2 = sub.TakeEvents();
+		ASSERT_EQ(evs2.size(), 1u);
+		ASSERT_TRUE(std::holds_alternative<FlowUpdatedEvent>(evs2[0].event));
+		EXPECT_EQ(std::get<FlowUpdatedEvent>(evs2[0].event).flowSnapshot.ifindex, 2u);
+		EXPECT_EQ(probeCalls, 1);
+	}
+
+	TEST_F(NetworkCoordinatorHierarchyTest, InterfaceResolverGuardsUnspecifiedAndDoesNotCacheZeroFailures)
+	{
+		flow::InterfaceResolver kernelResolver;
+		EXPECT_EQ(kernelResolver.ResolveRoute(MakeIPv4("0.0.0.0")), 0u);
+		EXPECT_EQ(kernelResolver.ResolveRoute(flow::IPAddress::IPv6(std::array<uint8_t, 16>{})), 0u);
+		EXPECT_GT(kernelResolver.ResolveRoute(MakeIPv4("127.0.0.1")), 0u);
+
+		int calls = 0;
+		flow::InterfaceResolver retryResolver([&](const flow::IPAddress&) -> uint32_t
+			{
+				++calls;
+				return calls == 1 ? 0u : 7u;
+			});
+
+		const auto dst = MakeIPv4("34.54.185.247");
+		EXPECT_EQ(retryResolver.ResolveRoute(dst), 0u);
+		EXPECT_EQ(retryResolver.ResolveRoute(dst), 7u);
+		EXPECT_EQ(retryResolver.ResolveRoute(dst), 7u);
+		EXPECT_EQ(calls, 2);
 	}
 }

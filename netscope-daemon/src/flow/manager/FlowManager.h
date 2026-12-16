@@ -1,8 +1,10 @@
 #pragma once
 
 #include "storage/FlowTable.h"
+#include "net/InterfaceResolver.h"
 #include <pipeline/IContextProcessor.h>
 #include <pipeline/ILifecycleProcessor.h>
+#include <utility>
 
 namespace netscope::flow
 {
@@ -10,6 +12,10 @@ namespace netscope::flow
 	{
 	public:
 		FlowManager() = default;
+		explicit FlowManager(InterfaceResolver interfaceResolver)
+			: m_interfaceResolver(std::move(interfaceResolver))
+		{
+		}
 
 		void Process(processing::ProcessingContext& context) override;
 		void Process(processing::LifecycleContext& context) override;
@@ -25,6 +31,7 @@ namespace netscope::flow
 
 	private:
 		FlowTable m_Table;
+		InterfaceResolver m_interfaceResolver;
 
 	};
 }

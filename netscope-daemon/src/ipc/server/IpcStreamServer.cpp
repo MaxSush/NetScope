@@ -775,9 +775,18 @@ namespace netscope::ipc
 		auto it = m_clients.find(fd);
 		if (it == m_clients.end()) return false;
 
+		// Flush pending writes first so a client draining concurrently mid-burst
+		// clears its buffer instead of accumulating to the slow-client limit.
+		if (it->second.HasPendingWrites())
+		{
+			FlushPendingWrites(fd);
+			it = m_clients.find(fd);
+			if (it == m_clients.end()) return false;
+		}
+
 		auto& client = it->second;
 
-		// If there's already pending data, just append
+		// If there's still pending data after trying to flush, append
 		if (client.HasPendingWrites())
 		{
 			client.AppendToWriteBuffer(data, len);

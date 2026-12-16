@@ -23,6 +23,8 @@ namespace netscope::flow
 
 		void SetFlowId(uint64_t id) { m_snapshot.flow_id = id; }
 		uint64_t GetFlowId() const { return m_snapshot.flow_id; }
+		void SetIfIndex(uint32_t ifindex) { m_snapshot.ifindex = ifindex; }
+		uint32_t IfIndex() const { return m_snapshot.ifindex; }
 
 		pid_t GetPID() const;
 		const FlowKey& GetKey() const;

@@ -16,13 +16,15 @@ namespace netscope::processing
 
 namespace netscope::flow
 {
+	class InterfaceResolver;
+
 	class FlowTable
 	{
 	public:
 		FlowTable() = default;
 
 		Flow* Find(const FlowKey& key);
-		FlowResult GetOrDefault(const FlowKey& key, const NetworkEvent& event);
+		FlowResult GetOrDefault(const FlowKey& key, const NetworkEvent& event, InterfaceResolver* resolver = nullptr);
 
 		std::optional<FlowResult> CloseFlows(const FlowKey& key, FlowTerminationInfo info);
 		std::vector<FlowResult> CloseFlowsByPid(const uint32_t pid, CloseReason reason);

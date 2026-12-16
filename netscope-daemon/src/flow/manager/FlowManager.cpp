@@ -18,7 +18,7 @@ namespace netscope::flow
 			Endpoint destination{ event.destinationAddress, event.destinationPort };
 			FlowKey key = FlowKey::Create(source, destination, event.protocol);
 
-			context.flow = m_Table.GetOrDefault(key, event);
+			context.flow = m_Table.GetOrDefault(key, event, &m_interfaceResolver);
 			break;
 		}
 		[[unlikely]]  case NetworkEventType::CONNECTION_CLOSED:

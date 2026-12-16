@@ -2,6 +2,7 @@ add_library(NetScopeFlow STATIC
     "model/Flow.h" "model/Flow.cpp"  
     "storage/FlowTable.cpp" "storage/FlowTable.h" 
     "manager/FlowManager.cpp" "manager/FlowManager.h"
+    "net/InterfaceResolver.h" "net/InterfaceResolver.cpp"
 )
 
 target_include_directories(NetScopeFlow
