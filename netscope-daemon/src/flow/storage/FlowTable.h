@@ -14,6 +14,11 @@ namespace netscope::processing
 	struct LifecycleContext;
 }
 
+namespace netscope::process
+{
+	struct ProcessInfo;
+}
+
 namespace netscope::flow
 {
 	class InterfaceResolver;
@@ -24,7 +29,11 @@ namespace netscope::flow
 		FlowTable() = default;
 
 		Flow* Find(const FlowKey& key);
-		FlowResult GetOrDefault(const FlowKey& key, const NetworkEvent& event, InterfaceResolver* resolver = nullptr);
+		FlowResult GetOrDefault(
+			const FlowKey& key,
+			const NetworkEvent& event,
+			InterfaceResolver* resolver = nullptr,
+			const process::ProcessInfo* processInfo = nullptr);
 
 		std::optional<FlowResult> CloseFlows(const FlowKey& key, FlowTerminationInfo info);
 		std::vector<FlowResult> CloseFlowsByPid(const uint32_t pid, CloseReason reason);

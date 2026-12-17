@@ -74,6 +74,7 @@ namespace
 		std::string comm;
 		std::string exePath;
 		bool hideComm = false;
+		std::optional<uint32_t> uid = 0;
 	};
 
 	class FakeProcWorld
@@ -141,6 +142,16 @@ namespace
 					return {};
 				}
 				return it->second.exePath;
+			};
+			probe.readUid = [this](uint32_t pid) -> std::optional<uint32_t>
+			{
+				std::lock_guard lock(m_mutex);
+				auto it = m_entries.find(pid);
+				if (it == m_entries.end())
+				{
+					return std::nullopt;
+				}
+				return it->second.uid;
 			};
 			return probe;
 		}
@@ -597,6 +608,8 @@ namespace
 		const uint32_t childPid = static_cast<uint32_t>(pid);
 		auto stat = ProcessManager::ReadProcessStat(childPid);
 		auto startOnly = ProcessManager::ReadProcessStartTime(childPid);
+		auto uid = ProcessManager::ReadProcessUid(childPid);
+		auto fullInfo = ProcessManager::ReadProcessInfo(childPid);
 
 		close(pipeFds[1]);
 		int status = 0;
@@ -604,8 +617,34 @@ namespace
 
 		ASSERT_TRUE(stat.has_value());
 		ASSERT_TRUE(startOnly.has_value());
+		ASSERT_TRUE(uid.has_value());
+		ASSERT_TRUE(fullInfo.has_value());
 		EXPECT_EQ(stat->pid, childPid);
 		EXPECT_EQ(stat->parentPid, static_cast<uint32_t>(getpid()));
 		EXPECT_EQ(stat->startTime, *startOnly);
+		EXPECT_EQ(*uid, static_cast<uint32_t>(::geteuid()));
+		EXPECT_EQ(fullInfo->uid, uid);
+	}
+
+	TEST_F(ProcessHierarchyTest, ResolvesUidDeterministicallyAndKeepsFailedUidProbeUnknown)
+	{
+		FakeProcWorld world;
+		world.Set({ 100, 1, 10, "sshd", "/usr/sbin/sshd", false, 0u });
+		world.Set({ 101, 100, 20, "sshd", "/usr/sbin/sshd", false, 1000u });
+		world.Set({ 102, 1, 30, "opaque", "/usr/bin/opaque", false, std::nullopt });
+
+		ControllableBpfTracker tracker;
+		ProcessManager procMgr(tracker, world.MakeProbe());
+
+		auto resChild = procMgr.ResolveWithLineage(101);
+		ASSERT_TRUE(resChild.has_value());
+		EXPECT_EQ(resChild->primary.GetProcess().uid, std::optional<uint32_t>(1000u));
+		ASSERT_EQ(resChild->newlyDiscoveredAncestors.size(), 1u);
+		EXPECT_EQ(resChild->newlyDiscoveredAncestors[0].uid, std::optional<uint32_t>(0u));
+
+		// Failed/unavailable UID probe must stay std::nullopt (unknown), never default to root (0).
+		auto resUnknown = procMgr.ResolveWithLineage(102);
+		ASSERT_TRUE(resUnknown.has_value());
+		EXPECT_FALSE(resUnknown->primary.GetProcess().uid.has_value());
 	}
 }

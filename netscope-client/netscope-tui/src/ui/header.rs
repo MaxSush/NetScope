@@ -1,4 +1,5 @@
 use netscope_core::format::{format_bytes, format_duration_ms, format_rate};
+use netscope_core::net::{current_euid, format_session_scope};
 use netscope_core::state::SortDirection;
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -30,6 +31,23 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, app: &App) {
         SortDirection::Ascending => "▲",
     };
 
+    let (is_admin, scope_uid) = status
+        .map(|s| (s.is_admin, s.client_uid))
+        .unwrap_or_else(|| {
+            let euid = current_euid();
+            (euid == 0, euid)
+        });
+    let scope_label = format_session_scope(is_admin, scope_uid);
+    let scope_style = if is_admin {
+        Style::default()
+            .fg(Color::Green)
+            .add_modifier(Modifier::BOLD)
+    } else {
+        Style::default()
+            .fg(Color::Yellow)
+            .add_modifier(Modifier::BOLD)
+    };
+
     let mut line1_spans = vec![
         Span::styled(
             " NetScope TUI ",
@@ -39,6 +57,8 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, app: &App) {
         ),
         Span::raw("│ "),
         Span::styled(format!("[{health}]"), theme::health_style(health)),
+        Span::raw(" "),
+        Span::styled(format!("[{scope_label}]"), scope_style),
     ];
 
     if app.is_paused() {

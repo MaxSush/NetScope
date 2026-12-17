@@ -1,6 +1,7 @@
 # NetScope Phase 3 Master Plan: `netscope-core` & `netscope-tui`
 
-> **Workflow Agreement:** We implement NetScope Phase 3 sequentially across **7 small sub-phases**. Before you write code for any sub-phase, you get a dedicated step-by-step `.md` guide containing the exact code changes and line-by-line explanations so you learn Rust in JetBrains RustRover while building the project.
+> **Status: ✅ Complete (Phases 3.1 – 3.7).** All `netscope-core` and `netscope-tui` deliverables are implemented. Phase 4 (`netscope-desktop`) is next.
+> **Workflow Agreement:** We implemented NetScope Phase 3 sequentially across **7 small sub-phases**, with each `.md` guide explaining the Rust concepts and code step-by-step in JetBrains RustRover.
 
 ---
 
@@ -39,13 +40,13 @@ NetScope/
 
 Everything in `netscope-core` maps directly onto the C++17 contracts verified in `netscope-daemon/src/`:
 
-### A. Configuration Discovery (`netscope-daemon/src/core/config/ConfigLoader.cpp`)
+### A. Configuration & Runtime Discovery (`ConfigLoader.cpp` / `RuntimeInfo.cpp`)
 `netscoped` loads TOML files in priority order:
 1. `/etc/netscope/config.toml`
 2. `$XDG_CONFIG_HOME/netscope/config.toml` (or `$HOME/.config/netscope/config.toml`)
 3. Explicit `--config <path>` CLI override
 
-The client only needs two keys from that TOML file (with CLI overrides taking top priority):
+On startup, `netscoped` normalizes `database_path`, `socket_path`, and `log_file` to absolute paths and atomically writes `runtime.toml` (`/run/netscope/runtime.toml`, or `$XDG_RUNTIME_DIR/netscope/runtime.toml` -> `$XDG_STATE_HOME`/`~/.local/state/netscope/runtime.toml`). `netscope-tui` discovers paths from `runtime.toml` automatically (falling back to config TOML if no runtime file exists), using:
 - `[general].database_path` (prod default `/var/lib/netscope/netscope.db`)
 - `[ipc].socket_path` (prod default `/run/netscope/netscope.sock`)
 
@@ -168,45 +169,44 @@ netscope-client/netscope-core/
 netscope-client/netscope-tui/
 ├── Cargo.toml
 └── src/
-    ├── main.rs                 # Entrypoint: CLI routing, file logger init, spawn IpcClient, run TUI loop
-    ├── cli.rs                  # clap parser (--config, --socket, --db, --refresh-ms, --tree, --dump-db, --stream-raw)
+    ├── main.rs                 # Entrypoint: tracing init, ClientConfig::discover(), Tokio TUI loop
+    ├── cli.rs                  # clap parser (--refresh-ms, --offline, --dump-db)
     ├── terminal.rs             # TerminalGuard RAII struct (raw mode, alt screen, Drop + panic cleanup)
-    ├── app.rs                  # AppState: tabs, selection, expanded tree set, sorting, search filter, pause
-    ├── event.rs                # AppEvent multiplexer (crossterm EventStream + tick + mpsc StreamEvent)
+    ├── app.rs                  # App state: tabs, selection, tree expand set, sort, `/` search, pause, `z` toggle
     └── ui/
-        ├── mod.rs              # Root layout composition & modal overlay dispatch
-        ├── theme.rs            # Consistent color palette & styles
+        ├── mod.rs              # Root layout composition, banners, search bar & modal overlay dispatch
+        ├── theme.rs            # Palette & light-gray selection highlight (`Color::Gray` / `Color::Black`)
         ├── header.rs           # Daemon status bar, connection badge, uptime, total UP/DOWN speed
-        ├── sparkline.rs        # 60-second global (or selected process) TX/RX sparkline widget
-        ├── process_table.rs    # Flat & expandable hierarchy table (PID, Process, ACT/IDL, UP/s, DOWN/s, Totals, Iface)
-        ├── flow_table.rs       # Bottom active flows split pane & dedicated Flows Explorer tab
+        ├── sparkline.rs        # Current UP/DOWN speed + 60s peak sparkline widget
+        ├── process_table.rs    # Expandable hierarchy tree (PID, Process, ACT/IDL, UP/s, DOWN/s, Totals, Iface)
+        ├── flow_table.rs       # Bottom priority-sorted flows split pane & dedicated Flows Explorer tab
         ├── interfaces_tab.rs   # Per-interface live & historical bandwidth view
         ├── history_tab.rs      # Hourly & daily SQLite rollup views
-        └── modals.rs           # Help (?) overlay & Process/Flow Detail (d / Enter) popup
+        └── modals.rs           # Help (`?`) overlay & Process/Flow Detail (`d` / `Enter`) popup
 ```
 
-### Planned Crate Dependencies (`netscope-tui/Cargo.toml`)
+### Crate Dependencies (`netscope-tui/Cargo.toml`)
 | Crate | Purpose | Introduced In |
 |---|---|---|
 | `netscope-core` (`path = "../netscope-core"`) | Domain models, DB snapshot/history, UDS IPC stream, state/tree/rates | Phase 3.1 |
-| `tokio` (`full`) | Async multi-threaded runtime driving IPC task + TUI loop | Phase 3.4 |
+| `tokio` (`rt-multi-thread`) | Async multi-threaded runtime driving IPC task + TUI loop | Phase 3.4 |
 | `clap` (`derive`) | Typed CLI flags & `--help` output | Phase 3.3 / 3.6 |
 | `ratatui` | Immediate-mode TUI layout, tables, sparklines, tabs, popups | Phase 3.6 |
 | `crossterm` (`event-stream`) | Async keyboard/resize events & raw mode terminal control | Phase 3.6 |
 | `futures` (`StreamExt`) | Polling `crossterm::event::EventStream` cleanly inside `tokio::select!` | Phase 3.6 |
-| `tracing` & `tracing-appender` | Non-blocking file logging (critical so debug logs never scramble the TTY) | Phase 3.7 |
+| `tracing` & `tracing-appender` | Non-blocking file logging (`~/.local/state/netscope/netscope-tui.log`) | Phase 3.7 |
 
 ### TUI Screen Layout & Controls
 
 ```text
 ┌─ NetScope TUI [LIVE] | PID 4120 | Uptime 00:14:32 | Procs: 18 | Flows: 42 act, 19 idl ─────────┐
 │ Total: UP 128.40 KB/s (12.40 MB)   DOWN 4.17 MB/s (310.22 MB)   Seq: #84920 (DB #84500)        │
-├─ Traffic (Last 60s) ───────────────────────────────────────────────────────────────────────────┤
-│ UP  ▁▂▃▂▄▆▃▂▁▂▁...   DOWN ▂▃▄▆▇█▇▆▅▄▃...                                                       │
+├─ Upload 128.40 KB/s (peak 412.0 KB/s) ──────────┬─ Download 4.17 MB/s (peak 8.90 MB/s) ────────┤
+│ ▁▂▃▂▄▆▃▂▁▂▁...                                  │ ▂▃▄▆▇█▇▆▅▄▃...                               │
 ├─ [1] Live Monitor   [2] Flows   [3] Interfaces   [4] History          Filter: /   Help: ?      │
 ├────────────────────────────────────────────────────────────────────────────────────────────────┤
 │ PID    PROCESS            ACT/IDL     UP/s       DOWN/s     TOTAL UP    TOTAL DOWN   IFACE     │
-│ ▼ 1200 firefox (tree)       17/9     5.55 KB/s  4.17 MB/s   179.77 KB     6.83 MB    enp0s3    │
+│ ▼ 1200 firefox              17/9     5.55 KB/s  4.17 MB/s   179.77 KB     6.83 MB    enp0s3    │
 │   ├─ 1245 Isolated Web..    12/4     3.10 KB/s  3.90 MB/s   110.20 KB     6.10 MB    enp0s3    │
 │   └─ 1299 Socket Process     5/5     2.45 KB/s  276.4 KB/s   69.57 KB   748.10 KB    enp0s3    │
 │ ▶ 2401 spotify               4/2       43 B/s     43 B/s      2.88 KB     4.76 MB    enp0s3    │
@@ -214,14 +214,29 @@ netscope-client/netscope-tui/
 │ PROTO  PROCESS    DESTINATION                   STATE    UP / DOWN                IFACE        │
 │ TCP    firefox    i.ytimg.com:443               ACTIVE   11.00 KB / 13.32 MB      enp0s3       │
 │ UDP    firefox    106.78.60.200:443             ACTIVE   23.10 KB / 6.43 MB       enp0s3       │
-└─ [↑↓/jk] Move  [Enter] Expand  [t] Tree/Flat  [s] Sort  [d] Detail  [/] Filter  [p] Pause  [q] ┘
+└─ [1-4] Tabs  [↑↓/jk] Move  [Tab] Pane  [Enter/Space] Expand  [d] Detail  [/] Filter  [p] Pause ┘
 ```
 
 ---
 
 ## 5. Sequential Implementation Roadmap (7 Sub-Phases)
 
-Each phase has its own detailed guide (`docs/plans/phase3-X-*.md`) with exact code blocks and Rust explanations for you to type/apply and verify in RustRover.
+All 7 sub-phases below are **complete**:
+- [x] **Phase 3.1** — Cargo Workspace, Domain Models & Formatters
+- [x] **Phase 3.2** — Error Types & Binary IPC v3 Wire Codec
+- [x] **Phase 3.3** — SQLite v4 Snapshot & History Reader
+- [x] **Phase 3.4** — Async Tokio UDS Client, Config/Runtime Discovery & Reconnect Loop
+- [x] **Phase 3.5** — In-Memory State Store, Hierarchy Tree & Rate Engine
+- [x] **Phase 3.6** — Interactive TTY Shell & Live Dashboard (`ratatui`)
+- [x] **Phase 3.7** — Explorer Tabs, Search/Filter, Modals, Offline Mode & Tracing Polish
+
+### Final Implemented Refinements (Post-3.7 Round-Up)
+1. **Zero-Flag Runtime Discovery & XDG Logging:** `netscoped` normalizes paths and publishes `runtime.toml` (`/run/netscope/runtime.toml`, or `$XDG_RUNTIME_DIR`/`$XDG_STATE_HOME` fallback, never `/tmp`). `netscope-tui` discovers paths via `ClientConfig::discover()`, writes logs to `~/.local/state/netscope/netscope-tui.log` (or `$XDG_STATE_HOME`), and dropped `--config`, `--socket`, `--db`, `--log-file`, and `--stream-raw` (keeping `--refresh-ms`, `--offline`, `--dump-db`).
+2. **Tree-Only Monitor & Aggregated Flows:** Removed the `t` / `--flat` toggle; Live Monitor always shows the expandable tree, parent rows include nested child flows, `z` toggles zero-flow processes (hidden by default), active row highlight uses light gray (`Color::Gray`/`Color::Black`), and the bottom flow pane sorts by `ACTIVE -> IDLE -> CLOSED` then total bytes descending (`FlowRecord::cmp_live_priority`).
+3. **Live Speed Sparklines & Detail Cleanliness:** Sparkline headers display current Upload/Download speed alongside 60s peak (`Upload <rate> (peak <peak>)`), and Process Detail shows clean numeric PIDs without internal `@start_time` suffixes.
+4. **Companion `netscope-daemon` Fixes:** Resolved missing `ifindex == 0` upstream in `flow::InterfaceResolver` before IPC/Persistence fan-out (fixing unconnected UDP/QUIC `(unresolved)` interfaces), added live `AccumulateDaily()` alongside `AccumulateHourly()` + idempotent `todayStart` retention reconciliation, added `FlushPendingWrites()` before buffering in `IpcStreamServer::WriteToClient()`, and added `HostnameBPF=` to daemon startup logs.
+
+Each phase has its own detailed guide (`docs/plans/phase3-X-*.md`):
 
 ### Phase 3.1 — Cargo Workspace, Domain Models & Formatters
 - **Scope (`netscope-client/`):** Root `.gitignore` (`target/`), `Cargo.toml`, `netscope-core/src/{lib.rs, format.rs, model/*.rs}`, `netscope-tui/src/main.rs`.
@@ -269,7 +284,6 @@ Each phase has its own detailed guide (`docs/plans/phase3-X-*.md`) with exact co
 
 ## 6. How Phase 3 Unlocks Phase 4 (`netscope-desktop` React + Tauri 2)
 
-Once Phase 3.7 finishes, **every backend capability is complete and field-tested inside `netscope-core`**. Phase 4 adds
-`"netscope-desktop/src-tauri"` to `../../netscope-client/netscope-core/Cargo.toml` and focuses purely on desktop UI:
-- `src-tauri` spawns the exact same `netscope_core::ipc::client` + `NetscopeState` background task.
-- Tauri commands expose `netscope_core::storage::HistoryReader` and `ViewSnapshot` structs (already deriving `serde::Serialize`) directly to React + TypeScript + Zustand.
+Once Phase 3.7 finishes, **every backend capability is complete and field-tested inside `netscope-core`**. Phase 4 adds `"netscope-desktop/src-tauri"` to `netscope-client/Cargo.toml` and focuses purely on the desktop UI:
+- `src-tauri` reuses `netscope_core::config::ClientConfig::discover()`, `netscope_core::ipc::IpcClient`, and `netscope_core::state::NetscopeState`.
+- Tauri commands expose `netscope_core::storage::DatabaseReader` rollups and `netscope_core::model` / `netscope_core::state` snapshots directly to React + TypeScript + Zustand.

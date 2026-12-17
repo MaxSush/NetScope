@@ -1,7 +1,9 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <array>
 
 namespace netscope::flow
@@ -21,6 +23,7 @@ namespace netscope::flow
 
 		static IPAddress IPv4(uint32_t address);
 		static IPAddress IPv6(const std::array<uint8_t, 16>& address);
+		static std::optional<IPAddress> FromString(std::string_view str);
 
 		bool IsIPv4() const;
 		bool IsIPv6() const;

@@ -1,6 +1,9 @@
 #include "ConfigLoader.h"
 
+#include <cerrno>
+#include <cstdlib>
 #include <filesystem>
+#include <system_error>
 #include <logger/Logger.h>
 #include <toml++/toml.h>
 
@@ -8,55 +11,95 @@ namespace fs = std::filesystem;
 
 namespace netscope
 {
-	Config ConfigLoader::Load(const std::optional<std::string>& overridePath)
+	namespace
+	{
+		bool ShouldLoadConfigFile(const std::string& path, const char* kind, bool warnIfMissing)
+		{
+			std::error_code ec;
+			const bool exists = fs::exists(path, ec);
+			if (ec)
+			{
+				if (ec != std::make_error_code(std::errc::no_such_file_or_directory))
+				{
+					LOG_WARN("Skipping {} config '{}': {}", kind, path, ec.message());
+				}
+				else if (warnIfMissing)
+				{
+					LOG_WARN("Override config file not found: '{}'; using existing/default config", path);
+				}
+				return false;
+			}
+
+			if (!exists)
+			{
+				if (warnIfMissing)
+				{
+					LOG_WARN("Override config file not found: '{}'; using existing/default config", path);
+				}
+				return false;
+			}
+
+			return true;
+		}
+	}
+
+	Config ConfigLoader::Load(
+		const std::optional<std::string>& overridePath,
+		const std::string& systemConfigPath,
+		const std::optional<std::string>& userConfigPath)
 	{
 		Config config;
+		auto tryApply = [&config](const std::string& path, const char* kind, bool warnIfMissing = false)
+		{
+			if (!ShouldLoadConfigFile(path, kind, warnIfMissing))
+			{
+				return;
+			}
+			LOG_INFO("Loading {} config: {}", kind, path);
+			ApplyFile(config, path);
+			std::error_code absEc;
+			const fs::path absPath = fs::absolute(path, absEc);
+			config.loadedConfigPath = (absEc ? fs::path(path) : absPath).lexically_normal().string();
+		};
 
 		// SYSTEM-WIDE CONFIG
-		const std::string systemPath = "/etc/netscope/config.toml";
-		if (fs::exists(systemPath))
+		if (!systemConfigPath.empty())
 		{
-			LOG_INFO("Loading system config: {}", systemPath);
-			ApplyFile(config, systemPath);
-			config.loadedConfigPath = fs::absolute(systemPath).lexically_normal().string();
+			tryApply(systemConfigPath, "system");
 		}
 
 		// PER-USER CONFIG
-		const char* xdgConfig = std::getenv("XDG_CONFIG_HOME");
-		std::string userPath;
-		if (xdgConfig)
+		std::string resolvedUserPath;
+		if (userConfigPath.has_value())
 		{
-			userPath = std::string(xdgConfig) + "/netscope/config.toml";
+			resolvedUserPath = *userConfigPath;
 		}
 		else
 		{
-			const char* home = std::getenv("HOME");
-			if (home)
+			const char* xdgConfig = std::getenv("XDG_CONFIG_HOME");
+			if (xdgConfig && *xdgConfig != '\0')
 			{
-				userPath = std::string(home) + "/.config/netscope/config.toml";
+				resolvedUserPath = std::string(xdgConfig) + "/netscope/netscope-config.toml";
+			}
+			else
+			{
+				const char* home = std::getenv("HOME");
+				if (home && *home != '\0')
+				{
+					resolvedUserPath = std::string(home) + "/.config/netscope/netscope-config.toml";
+				}
 			}
 		}
 
-		if (!userPath.empty() && fs::exists(userPath))
+		if (!resolvedUserPath.empty())
 		{
-			LOG_INFO("Loading user config: {}", userPath);
-			ApplyFile(config, userPath);
-			config.loadedConfigPath = fs::absolute(userPath).lexically_normal().string();
+			tryApply(resolvedUserPath, "user");
 		}
 
 		// CLI OVERRIDE
 		if (overridePath.has_value())
 		{
-			if (fs::exists(overridePath.value()))
-			{
-				LOG_INFO("Loading override config: {}", overridePath.value());
-				ApplyFile(config, overridePath.value());
-				config.loadedConfigPath = fs::absolute(overridePath.value()).lexically_normal().string();
-			}
-			else
-			{
-				LOG_WARN("Override config file not found: '{}'; using existing/default config", overridePath.value());
-			}
+			tryApply(overridePath.value(), "override", /*warnIfMissing=*/true);
 		}
 
 		return config;

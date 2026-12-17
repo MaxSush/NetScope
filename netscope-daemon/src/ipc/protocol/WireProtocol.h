@@ -21,7 +21,22 @@ namespace netscope::ipc
 		constexpr uint8_t PROCESS_EVENT		= 0x11;
 		constexpr uint8_t HEARTBEAT			= 0x20;
 		constexpr uint8_t RESYNC_REQUIRED	= 0x21;
+		constexpr uint8_t SNAPSHOT_REQ		= 0x30;
+		constexpr uint8_t SNAPSHOT_RESP		= 0x31;
+		constexpr uint8_t HISTORY_REQ		= 0x32;
+		constexpr uint8_t HISTORY_RESP		= 0x33;
+		constexpr uint8_t RPC_ERROR			= 0x34;
 		constexpr uint8_t SHUTDOWN_FRAME	= 0xFE;
+	}
+
+	namespace RpcErrorCode
+	{
+		constexpr uint8_t UNAVAILABLE		= 1;
+		constexpr uint8_t QUERY_FAILED		= 2;
+		constexpr uint8_t INVALID_REQUEST	= 3;
+		constexpr uint8_t INVALID_STATE		= 4;
+		constexpr uint8_t BUSY				= 5;
+		constexpr uint8_t RATE_LIMITED		= 6;
 	}
 
 	namespace FlowChangeType
@@ -52,8 +67,10 @@ namespace netscope::ipc
 
 	// ── Protocol constants ──
 	constexpr uint16_t	PROTOCOL_VERSION			= 1;
-	constexpr uint16_t	IPC_SCHEMA_VERSION			= 3;
+	constexpr uint16_t	IPC_SCHEMA_VERSION			= 4;
 	constexpr uint32_t	MAX_PAYLOAD_SIZE			= 65536;
+	constexpr size_t	RPC_CHUNK_SOFT_LIMIT		= 32 * 1024;  // 32 KiB
+	constexpr size_t	MAX_PENDING_RPC_BYTES		= 16 * 1024 * 1024;  // 16 MiB
 	constexpr size_t	FRAME_HEADER_SIZE			= 5;   // 4 (payload_length) + 1 (frame_type)
 	constexpr size_t	MAX_STRING_LENGTH			= 256;
 	constexpr size_t	SLOW_CLIENT_BUFFER_LIMIT	= 64 * 1024;  // 64 KiB
@@ -65,8 +82,10 @@ namespace netscope::ipc
 		void WriteU16(uint16_t val);
 		void WriteU32(uint32_t val);
 		void WriteU64(uint64_t val);
+		void WriteI64(int64_t val);
 
 		void WriteString(std::string_view str);
+		void WriteRaw(const void* data, size_t len);
 
 		void WriteIPAddress(const flow::IPAddress& addr);
 
@@ -89,6 +108,7 @@ namespace netscope::ipc
 		std::optional<uint16_t> ReadU16();
 		std::optional<uint32_t> ReadU32();
 		std::optional<uint64_t> ReadU64();
+		std::optional<int64_t> ReadI64();
 
 		std::optional<std::string> ReadString();
 		std::optional<flow::IPAddress> ReadIPAddress();

@@ -83,6 +83,8 @@ impl NetscopeState {
                     active_flow_count: hello.active_flow_count,
                     protocol_version: hello.protocol_version,
                     schema_version: hello.schema_version,
+                    is_admin: hello.is_admin,
+                    client_uid: hello.client_uid,
                 });
             }
             StreamEvent::ProcessEvent(ev) => {
@@ -103,6 +105,7 @@ impl NetscopeState {
                     status.active_flow_count = hb.active_flow_count;
                 }
             }
+            StreamEvent::HistoryLoaded(_) | StreamEvent::HistoryFailed(_) => {}
         }
     }
 
@@ -347,6 +350,17 @@ impl NetscopeState {
             .as_ref()
             .map(|s| s.schema_version)
             .unwrap_or(crate::ipc::IPC_SCHEMA_VERSION);
+        let default_uid = crate::net::current_euid();
+        let prev_is_admin = self
+            .daemon_status
+            .as_ref()
+            .map(|s| s.is_admin)
+            .unwrap_or(default_uid == 0);
+        let prev_client_uid = self
+            .daemon_status
+            .as_ref()
+            .map(|s| s.client_uid)
+            .unwrap_or(default_uid);
 
         self.daemon_status = Some(DaemonStatus {
             instance_id: snap.instance_id,
@@ -357,6 +371,8 @@ impl NetscopeState {
             active_flow_count: u32::try_from(self.flows.len()).unwrap_or(u32::MAX),
             protocol_version: prev_proto,
             schema_version: prev_ipc_schema,
+            is_admin: prev_is_admin,
+            client_uid: prev_client_uid,
         });
 
         self.rate_tracker.seed_baseline(now, &self.flows);
@@ -376,6 +392,9 @@ impl NetscopeState {
                 }
                 if ev.parent.is_some() {
                     existing.info.parent = ev.parent;
+                }
+                if ev.uid.is_some() {
+                    existing.info.uid = ev.uid;
                 }
                 if ev.end_time.is_some() || change == ProcessChangeType::Closed {
                     existing.info.end_time = ev.end_time.or(existing.info.end_time);
@@ -409,6 +428,9 @@ impl NetscopeState {
         match self.flows.get_mut(&canonical_key) {
             Some(existing) => {
                 existing.ipc_flow_id = Some(delta.flow_id);
+                if existing.uid.is_none() {
+                    existing.uid = delta.uid;
+                }
                 existing.stats = delta.stats;
                 existing.last_seen_ms = delta.last_seen_ms;
                 existing.state = delta.state;
@@ -429,6 +451,7 @@ impl NetscopeState {
                     canonical_key,
                     FlowRecord {
                         key: canonical_key,
+                        uid: delta.uid,
                         db_flow_id: None,
                         ipc_flow_id: Some(delta.flow_id),
                         hostname: delta_hostname,
@@ -451,6 +474,11 @@ impl NetscopeState {
         if let Some(proc_key) = delta.process_key() {
             self.processes
                 .entry(proc_key)
+                .and_modify(|existing| {
+                    if existing.info.uid.is_none() {
+                        existing.info.uid = delta.uid;
+                    }
+                })
                 .or_insert_with(|| StoredProcess {
                     info: ProcessInfo {
                         key: proc_key,
@@ -458,6 +486,7 @@ impl NetscopeState {
                         name: format!("pid:{}", proc_key.pid),
                         exe_path: String::new(),
                         end_time: None,
+                        uid: delta.uid,
                     },
                     is_placeholder: true,
                 });
@@ -530,7 +559,7 @@ mod tests {
 
         // 1. SQLite snapshot loads flow with db_flow_id=42 (no ipc_flow_id yet)
         let snap = DatabaseSnapshot {
-            schema_version: 4,
+            schema_version: 5,
             instance_id: 123,
             committed_watermark: 10,
             daemon_pid: 4000,
@@ -541,9 +570,11 @@ mod tests {
                 name: String::from("sshd"),
                 exe_path: String::from("/usr/sbin/sshd"),
                 end_time: None,
+                uid: Some(0),
             }],
             active_flows: vec![FlowRecord {
                 key: canonical,
+                uid: Some(0),
                 db_flow_id: Some(42),
                 ipc_flow_id: None,
                 hostname: None,
@@ -574,6 +605,7 @@ mod tests {
                 flow_id: 1,
                 pid: 5988,
                 process_start_time: 0,
+                uid: Some(0),
                 source: local,
                 destination: remote,
                 protocol: Protocol::Tcp,
@@ -618,11 +650,13 @@ mod tests {
         state.apply_stream_event(StreamEvent::DaemonConnected(DaemonHelloFrame {
             instance_id: 1,
             protocol_version: 1,
-            schema_version: 3,
+            schema_version: 4,
             daemon_pid: 10,
             uptime_ms: 500,
             current_seq: 0,
             active_flow_count: 0,
+            is_admin: false,
+            client_uid: 1000,
         }));
 
         state.apply_stream_event(StreamEvent::FlowDelta(FlowDeltaFrame {
@@ -631,6 +665,7 @@ mod tests {
             flow_id: 2,
             pid: 923,
             process_start_time: 55_000,
+            uid: Some(1000),
             source: local,
             destination: remote,
             protocol: Protocol::Udp,
@@ -648,6 +683,7 @@ mod tests {
             ifindex: 0,
         }));
         assert_eq!(state.process_info(proc_key).unwrap().name, "pid:923");
+        assert_eq!(state.process_info(proc_key).unwrap().uid, Some(1000));
 
         state.apply_stream_event(StreamEvent::ProcessEvent(ProcessEventFrame {
             seq: 2,
@@ -655,6 +691,7 @@ mod tests {
             key: proc_key,
             end_time: None,
             parent: None,
+            uid: Some(1000),
             name: String::from("systemd-resolve"),
             exe_path: String::from("/usr/lib/systemd/systemd-resolved"),
         }));
@@ -682,7 +719,7 @@ mod tests {
         };
 
         let snap = DatabaseSnapshot {
-            schema_version: 4,
+            schema_version: 5,
             instance_id: 77,
             committed_watermark: 1,
             daemon_pid: 500,
@@ -691,6 +728,7 @@ mod tests {
             active_flows: vec![
                 FlowRecord {
                     key: k1,
+                    uid: Some(1000),
                     db_flow_id: Some(1),
                     ipc_flow_id: None,
                     hostname: None,
@@ -709,6 +747,7 @@ mod tests {
                 },
                 FlowRecord {
                     key: k2,
+                    uid: Some(1000),
                     db_flow_id: Some(2),
                     ipc_flow_id: None,
                     hostname: None,
@@ -754,6 +793,7 @@ mod tests {
         };
         let make_flow = |port: u16, up: u64, down: u64, flow_state: FlowState| FlowRecord {
             key: make_key(port),
+            uid: Some(1000),
             db_flow_id: None,
             ipc_flow_id: Some(u64::from(port)),
             hostname: None,
@@ -772,7 +812,7 @@ mod tests {
         };
 
         let snap = DatabaseSnapshot {
-            schema_version: 4,
+            schema_version: 5,
             instance_id: 1,
             committed_watermark: 1,
             daemon_pid: 10,

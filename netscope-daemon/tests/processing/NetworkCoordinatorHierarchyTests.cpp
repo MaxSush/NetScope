@@ -67,6 +67,7 @@ namespace
 		uint64_t startTime = 0;
 		std::string comm;
 		std::string exePath;
+		std::optional<uint32_t> uid = 0;
 	};
 
 	process::ProcProbe MakeFakeProbe(std::unordered_map<uint32_t, FakeProcNode>& nodes, std::mutex& mtx)
@@ -92,6 +93,13 @@ namespace
 			auto it = nodes.find(pid);
 			if (it == nodes.end()) return {};
 			return it->second.exePath;
+		};
+		probe.readUid = [&](uint32_t pid) -> std::optional<uint32_t>
+		{
+			std::lock_guard lock(mtx);
+			auto it = nodes.find(pid);
+			if (it == nodes.end()) return std::nullopt;
+			return it->second.uid;
 		};
 		return probe;
 	}
@@ -183,12 +191,14 @@ namespace
 		EXPECT_EQ(std::get<FlowCreatedEvent>(evs1[3].event).process.pid, 5120u);
 		EXPECT_EQ(std::get<FlowCreatedEvent>(evs1[3].event).process.parent_pid, 5050u);
 
-		// 2. Second packet on 5120 emits ONLY FlowUpdated (no duplicate ProcessDiscovered)
+		// 2. Second packet on 5120 emits ONLY FlowUpdated (preserving process_start_time & uid)
 		pipeline.Process(MakePacketEvent(5120, 41001, 128));
 		auto evs2 = sub.TakeEvents();
 		ASSERT_EQ(evs2.size(), 1u);
 		EXPECT_EQ(evs2[0].seq, 5u);
 		ASSERT_TRUE(std::holds_alternative<FlowUpdatedEvent>(evs2[0].event));
+		EXPECT_EQ(std::get<FlowUpdatedEvent>(evs2[0].event).flowSnapshot.process_start_time, 300u);
+		EXPECT_EQ(std::get<FlowUpdatedEvent>(evs2[0].event).flowSnapshot.uid, std::optional<uint32_t>(0u));
 
 		// 3. Sibling 5145 under cached 5050 emits ONLY ProcessDiscovered(5145) + FlowCreated(5145)
 		pipeline.Process(MakePacketEvent(5145, 41002, 512));

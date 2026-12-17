@@ -38,7 +38,16 @@ namespace netscope::processing
 			case flow::FlowChange::CREATED:
 				if (context.process.has_value())
 				{
-					FlowCreatedEvent evt{ context.flow->GetSnapshot(), context.process->GetProcess() };
+					auto snap = context.flow->GetSnapshot();
+					if (snap.process_start_time == 0)
+					{
+						snap.process_start_time = context.process->GetProcess().start_time;
+					}
+					if (!snap.uid.has_value())
+					{
+						snap.uid = context.process->GetProcess().uid;
+					}
+					FlowCreatedEvent evt{ std::move(snap), context.process->GetProcess() };
 					PublishOrdered(std::move(evt));
 				}
 				else

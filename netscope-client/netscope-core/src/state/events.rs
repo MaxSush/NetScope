@@ -1,5 +1,5 @@
 use crate::ipc::{DaemonHelloFrame, FlowDeltaFrame, HeartbeatFrame, ProcessEventFrame};
-use crate::model::ConnectionHealth;
+use crate::model::{ConnectionHealth, HistoryBundle};
 use crate::storage::snapshot::DatabaseSnapshot;
 
 /// Events emitted by the background `IpcClient` task toward `NetscopeState` / UI consumers.
@@ -13,4 +13,6 @@ pub enum StreamEvent {
     ProcessEvent(ProcessEventFrame),
     FlowDelta(FlowDeltaFrame),
     Heartbeat(HeartbeatFrame),
+    HistoryLoaded(HistoryBundle),
+    HistoryFailed(String),
 }

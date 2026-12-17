@@ -23,9 +23,48 @@ namespace netscope::storage
 		int result = sqlite3_open(path.c_str(), &m_db);
 		if (result != SQLITE_OK)
 		{
+			std::string msg = m_db ? sqlite3_errmsg(m_db) : "sqlite3_open failed";
 			Close();
-			std::string msg = sqlite3_errmsg(m_db);
 			return DatabaseResult::Failure(DatabaseStatus::FAILED, DatabaseError::OPEN_FAILED, "SQLiteDatabase::Open|DatabaseError::OPEN_FAILED|" + msg);
+		}
+
+		return DatabaseResult::Ok();
+	}
+
+	DatabaseResult SQLiteDatabase::OpenReadOnly(const std::string& path)
+	{
+		if (m_db != nullptr)
+		{
+			return DatabaseResult::Ok();
+		}
+
+		int result = sqlite3_open_v2(
+			path.c_str(),
+			&m_db,
+			SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX,
+			nullptr);
+		if (result != SQLITE_OK)
+		{
+			std::string msg = m_db ? sqlite3_errmsg(m_db) : "sqlite3_open_v2 failed";
+			Close();
+			return DatabaseResult::Failure(
+				DatabaseStatus::FAILED,
+				DatabaseError::OPEN_FAILED,
+				"SQLiteDatabase::OpenReadOnly|" + msg);
+		}
+
+		auto res = Execute("PRAGMA busy_timeout = 5000;");
+		if (!res)
+		{
+			Close();
+			return res;
+		}
+
+		res = Execute("PRAGMA query_only = ON;");
+		if (!res)
+		{
+			Close();
+			return res;
 		}
 
 		return DatabaseResult::Ok();

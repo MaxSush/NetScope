@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <vector>
 #include <deque>
 
@@ -8,8 +9,16 @@ namespace netscope::ipc
 {
 	struct SerializedFrame
 	{
-		uint64_t seq;
+		uint64_t seq = 0;
+		std::optional<uint32_t> uid;
 		std::vector<uint8_t> data;
+		// Used only when a non-admin PROCESS_EVENT needs parent identity redacted.
+		std::vector<uint8_t> redactedData;
+
+		size_t ByteFootprint() const
+		{
+			return data.size() + redactedData.size();
+		}
 	};
 
 	enum class ReplayStatus

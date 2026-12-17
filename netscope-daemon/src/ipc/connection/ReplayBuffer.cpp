@@ -15,7 +15,7 @@ namespace netscope::ipc
 			Clear();
 		}
 
-		m_totalBytes += frame.data.size();
+		m_totalBytes += frame.ByteFootprint();
 
 		while (m_buffer.size() >= m_maxEntries || m_totalBytes > m_maxBytes)
 		{
@@ -131,7 +131,7 @@ namespace netscope::ipc
 		{
 			return;
 		}
-		m_totalBytes -= m_buffer.front().data.size();
+		m_totalBytes -= m_buffer.front().ByteFootprint();
 		m_buffer.pop_front();
 	}
 }

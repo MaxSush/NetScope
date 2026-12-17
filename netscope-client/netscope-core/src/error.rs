@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use thiserror::Error;
 
-use crate::ipc::{ResyncReason, ShutdownReason};
+use crate::ipc::{ResyncReason, RpcErrorCode, ShutdownReason};
 
 /// Top-level error type across `netscope-core` modules.
 #[derive(Error, Debug)]
@@ -45,6 +45,12 @@ pub enum CodecError {
 
     #[error("invalid FlowState byte: {0}")]
     InvalidFlowState(u8),
+
+    #[error("invalid boolean flag byte: {0}")]
+    InvalidBoolByte(u8),
+
+    #[error("invalid protocol byte: {0}")]
+    InvalidProtocol(u8),
 }
 
 /// Errors produced when opening or querying `netscope.db`.
@@ -54,6 +60,16 @@ pub enum CodecError {
 pub enum StorageError {
     #[error("database file not found: {0}")]
     DatabaseNotFound(PathBuf),
+
+    #[error("permission denied accessing database file: {0}")]
+    PermissionDenied(PathBuf),
+
+    #[error("I/O error accessing database '{path}': {source}")]
+    Io {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
 
     #[error("sqlite error: {0}")]
     Sqlite(#[from] rusqlite::Error),
@@ -81,12 +97,12 @@ pub enum ConfigError {
     NotFound(PathBuf),
 
     #[error(
-        "no netscoped IPC socket found (start netscoped so /run/netscope/runtime.toml, $XDG_RUNTIME_DIR/netscope/runtime.toml, or ~/.local/state/netscope/runtime.toml is created, or configure [ipc].socket_path in config.toml)"
+        "no netscoped IPC socket found (start netscoped so /run/netscope/runtime.toml, $XDG_RUNTIME_DIR/netscope/runtime.toml, or ~/.local/state/netscope/runtime.toml is created, or configure [ipc].socket_path in netscope-config.toml)"
     )]
     MissingSocketPath,
 
     #[error(
-        "no netscoped database path found (start netscoped so /run/netscope/runtime.toml, $XDG_RUNTIME_DIR/netscope/runtime.toml, or ~/.local/state/netscope/runtime.toml is created, or configure [general].database_path in config.toml)"
+        "no netscoped database path found (start netscoped so /run/netscope/runtime.toml, $XDG_RUNTIME_DIR/netscope/runtime.toml, or ~/.local/state/netscope/runtime.toml is created, or configure [general].database_path in netscope-config.toml)"
     )]
     MissingDatabasePath,
 
@@ -140,4 +156,11 @@ pub enum IpcError {
 
     #[error("daemon shutting down: {0:?}")]
     DaemonShutdown(ShutdownReason),
+
+    #[error("daemon RPC error ({code:?}) on request {request_id}: {message}")]
+    RpcError {
+        request_id: u64,
+        code: RpcErrorCode,
+        message: String,
+    },
 }

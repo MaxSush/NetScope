@@ -4,23 +4,24 @@ After=network.target
 
 [Service]
 Type=simple
-ExecStart=/usr/bin/netscoped --config /etc/netscope/netscope.toml
+ExecStart=/usr/bin/netscoped --config /etc/netscope/netscope-config.toml
 
-# Static user (NOT DynamicUser — ephemeral groups break persistent membership)
+# Static user (NOT DynamicUser — ephemeral state/runtime identity breaks persistent DB ownership)
 User=netscope
 Group=netscope
 
-# Ensure SQLite DB, WAL/SHM, and UDS are created group-accessible (0660 / 0770)
-UMask=0007
+# Keep SQLite DB, WAL/SHM, and logs private to netscope (0600 / 0700).
+# IpcStreamServer / WriteRuntimeInfo explicitly chmod runtime.toml (0644) and netscope.sock (0666).
+UMask=0077
 
 # Restart policy
 Restart=on-failure
 RestartSec=3
 # WatchdogSec intentionally omitted until sd_notify is implemented
 
-# Capabilities (minimum privilege — no root)
-CapabilityBoundingSet=CAP_BPF CAP_NET_ADMIN CAP_PERFMON CAP_SYS_RESOURCE
-AmbientCapabilities=CAP_BPF CAP_NET_ADMIN CAP_PERFMON CAP_SYS_RESOURCE
+# Capabilities (minimum privilege — CAP_SYS_PTRACE enables /proc/<pid>/exe readlink across users)
+CapabilityBoundingSet=CAP_BPF CAP_NET_ADMIN CAP_PERFMON CAP_SYS_RESOURCE CAP_SYS_PTRACE
+AmbientCapabilities=CAP_BPF CAP_NET_ADMIN CAP_PERFMON CAP_SYS_RESOURCE CAP_SYS_PTRACE
 
 # File system isolation
 ProtectSystem=strict
@@ -30,9 +31,9 @@ NoNewPrivileges=yes
 
 # Directories (systemd creates these automatically)
 StateDirectory=netscope
-StateDirectoryMode=0770
+StateDirectoryMode=0700
 RuntimeDirectory=netscope
-RuntimeDirectoryMode=0770
+RuntimeDirectoryMode=0755
 LogsDirectory=netscope
 LogsDirectoryMode=0750
 

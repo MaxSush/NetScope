@@ -384,6 +384,9 @@ namespace
 		proc.start_time = (startTime > 0) ? startTime : (1700000000000ULL + pid);
 		proc.name = "curl";
 		proc.exe_path = "/usr/bin/curl";
+		proc.uid = static_cast<uint32_t>(::geteuid());
+		snap.process_start_time = proc.start_time;
+		snap.uid = proc.uid;
 
 		return processing::FlowCreatedEvent{ std::move(snap), std::move(proc) };
 	}
@@ -777,8 +780,21 @@ TEST_F(Phase2HardeningTest, PersistenceQueueOverflowUnhealthy)
 
 	ipc::IpcStreamServer ipcServer(dnsCache, TempPath("overflow.sock"), 999, static_cast<uint32_t>(::getpid()), 64);
 	std::thread ipcThread([&]() { ipcServer.Run(); });
+	struct IpcCleanup
+	{
+		ipc::IpcStreamServer& server;
+		std::thread& thread;
+		int& clientFd;
+		~IpcCleanup()
+		{
+			if (clientFd >= 0) { ::close(clientFd); clientFd = -1; }
+			server.Stop();
+			if (thread.joinable()) thread.join();
+		}
+	};
 
 	int clientFd = ConnectUds(TempPath("overflow.sock"));
+	IpcCleanup ipcCleanup{ ipcServer, ipcThread, clientFd };
 	ASSERT_GE(clientFd, 0);
 	ASSERT_TRUE(ReadWireFrame(clientFd).has_value()); // DAEMON_HELLO
 	ASSERT_TRUE(SendAll(clientFd, BuildClientHello(ipc::PROTOCOL_VERSION, 0)));
@@ -830,9 +846,6 @@ TEST_F(Phase2HardeningTest, PersistenceQueueOverflowUnhealthy)
 	}
 	EXPECT_EQ(ipcFlows, 5u);
 
-	::close(clientFd);
-	ipcServer.Stop();
-	ipcThread.join();
 	rdns.Stop();
 	::close(unhealthyFd);
 	db.Close();
@@ -1129,16 +1142,17 @@ TEST_F(Phase2HardeningTest, SchemaFreshLegacyAndOrderedMigrations)
 		ASSERT_TRUE(schema.Initialize(db));
 		auto ver = schema.GetCurrentVersion(db);
 		ASSERT_TRUE(ver.HasValue());
-		EXPECT_EQ(ver.Value(), 4u);
+		EXPECT_EQ(ver.Value(), 5u);
 
 		// Repeated Initialize() is idempotent
 		ASSERT_TRUE(schema.Initialize(db));
 		ver = schema.GetCurrentVersion(db);
 		ASSERT_TRUE(ver.HasValue());
-		EXPECT_EQ(ver.Value(), 4u);
+		EXPECT_EQ(ver.Value(), 5u);
 
 		EXPECT_EQ(QueryScalarInt(db, "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name LIKE 'idx_flows_%';"), 4);
 		EXPECT_EQ(QueryScalarInt(db, "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_processes_parent_identity';"), 1);
+		EXPECT_EQ(QueryScalarInt(db, "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_processes_uid';"), 1);
 
 		// Verify DAEMON_RESTARTED CHECK constraint
 		ASSERT_TRUE(db.Execute("INSERT INTO processes (pid, start_time, name) VALUES (10, 1000, 'p');"));
@@ -1175,7 +1189,7 @@ TEST_F(Phase2HardeningTest, SchemaFreshLegacyAndOrderedMigrations)
 		ASSERT_TRUE(schema.Initialize(db));
 		auto ver = schema.GetCurrentVersion(db);
 		ASSERT_TRUE(ver.HasValue());
-		EXPECT_EQ(ver.Value(), 4u);
+		EXPECT_EQ(ver.Value(), 5u);
 		EXPECT_EQ(QueryScalarInt(db, "SELECT upload_bytes FROM flows WHERE flow_id=1;"), 4242);
 		EXPECT_TRUE(db.Execute("UPDATE flows SET state='CLOSED', close_reason='DAEMON_RESTARTED' WHERE flow_id=1;").Success());
 		EXPECT_EQ(QueryScalarInt(db, "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name LIKE 'idx_flows_%';"), 4);
@@ -1208,7 +1222,7 @@ TEST_F(Phase2HardeningTest, SchemaFreshLegacyAndOrderedMigrations)
 		ASSERT_TRUE(schema.Initialize(db));
 		auto ver = schema.GetCurrentVersion(db);
 		ASSERT_TRUE(ver.HasValue());
-		EXPECT_EQ(ver.Value(), 4u);
+		EXPECT_EQ(ver.Value(), 5u);
 		EXPECT_EQ(QueryScalarText(db, "SELECT interface_name FROM flows WHERE flow_id=1;"), "eth0");
 		EXPECT_EQ(QueryScalarText(db, "SELECT remote_hostname FROM flows WHERE flow_id=1;"), "one.one.one.one");
 		EXPECT_TRUE(db.Execute("UPDATE flows SET state='CLOSED', close_reason='DAEMON_RESTARTED' WHERE flow_id=1;").Success());
@@ -1255,7 +1269,7 @@ TEST_F(Phase2HardeningTest, SeparateDbAndIpcVersioning)
 
 	auto dbVer = schema.GetCurrentVersion(db);
 	ASSERT_TRUE(dbVer.HasValue());
-	EXPECT_EQ(dbVer.Value(), 4u);
+	EXPECT_EQ(dbVer.Value(), 5u);
 
 	storage::AppStateRepository appState(db);
 	EXPECT_FALSE(appState.Get("schema_version").has_value());
@@ -1274,7 +1288,7 @@ TEST_F(Phase2HardeningTest, SeparateDbAndIpcVersioning)
 	ipc::ByteReader r(hello->body.data(), hello->body.size());
 	ASSERT_TRUE(r.ReadU64().has_value()); // instance_id
 	EXPECT_EQ(r.ReadU16(), ipc::PROTOCOL_VERSION);
-	EXPECT_EQ(r.ReadU16(), ipc::IPC_SCHEMA_VERSION); // IPC v3, distinct from DB schema v4
+	EXPECT_EQ(r.ReadU16(), ipc::IPC_SCHEMA_VERSION); // IPC v4, distinct from DB schema v5
 
 	::close(fd);
 	server.Stop();
@@ -1798,7 +1812,7 @@ TEST_F(Phase2HardeningTest, CrashRestartIntegrationAndSocketPermissions)
 
 		struct stat st{};
 		ASSERT_EQ(::stat(sockPath.c_str(), &st), 0);
-		EXPECT_EQ(st.st_mode & 0777, 0660);
+		EXPECT_EQ(st.st_mode & 0777, 0666);
 		if (::geteuid() == 0)
 		{
 			struct group grp{};

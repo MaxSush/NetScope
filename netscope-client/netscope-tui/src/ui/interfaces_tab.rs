@@ -10,9 +10,18 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     let (title, rows, len) = {
         let items = app.filtered_interface_summaries();
         let len = items.len();
+        let is_non_admin = app
+            .display_state()
+            .daemon_status()
+            .is_some_and(|s| !s.is_admin);
+        let scope_suffix = if is_non_admin {
+            " · attributed to this user"
+        } else {
+            ""
+        };
         let title = match app.normalized_query() {
-            Some(q) => format!(" Interfaces ({len}) [filter: {q}] "),
-            None => format!(" Interfaces ({len}) "),
+            Some(q) => format!(" Interfaces ({len}){scope_suffix} [filter: {q}] "),
+            None => format!(" Interfaces ({len}){scope_suffix} "),
         };
 
         let rows: Vec<Row<'static>> = items

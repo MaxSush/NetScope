@@ -1,5 +1,8 @@
 #pragma once
 
+#include <optional>
+#include <string_view>
+
 namespace netscope::flow
 {
 	enum class FlowState
@@ -24,4 +27,11 @@ namespace netscope::flow
 		}
 	}
 
+	inline std::optional<FlowState> FromFlowStateString(std::string_view str)
+	{
+		if (str == "ACTIVE") return FlowState::ACTIVE;
+		if (str == "IDLE") return FlowState::IDLE;
+		if (str == "CLOSED") return FlowState::CLOSED;
+		return std::nullopt;
+	}
 }

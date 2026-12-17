@@ -144,9 +144,18 @@ fn render_process_detail(frame: &mut Frame<'_>, app: &App, key: ProcessKey) {
             })
             .unwrap_or_else(|| String::from("-"));
 
+        let uid_text = info
+            .uid
+            .map(|u| match netscope_core::net::resolve_username(u) {
+                Some(name) => format!("{name} ({u})"),
+                None => u.to_string(),
+            })
+            .unwrap_or_else(|| String::from("unknown"));
+
         vec![
             kv_line("Process Name", info.display_name(), label_style),
             kv_line("PID", &info.key.pid.to_string(), label_style),
+            kv_line("Owner UID", &uid_text, label_style),
             kv_line(
                 "Start Time",
                 &format_timestamp_utc(info.key.start_time),

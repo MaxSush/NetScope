@@ -1,12 +1,31 @@
 #include "ProcessRepository.h"
-#include "ProcessRepository.h"
-#include "ProcessRepository.h"
+#include <limits>
 #include <memory>
 #include <database/Statement.h>
 #include <fmt/core.h>
 
 namespace netscope::storage
 {
+	namespace
+	{
+		Expected<std::optional<uint32_t>, DatabaseResult> ReadOptionalUid(Statement& statement, int column)
+		{
+			if (statement.IsNull(column))
+			{
+				return std::optional<uint32_t>{ std::nullopt };
+			}
+			const int64_t raw = static_cast<int64_t>(statement.GetInt64(column));
+			if (raw < 0 || raw > static_cast<int64_t>(std::numeric_limits<uint32_t>::max()))
+			{
+				return DatabaseResult::Failure(
+					DatabaseStatus::FAILED,
+					DatabaseError::STEP_FAILED,
+					fmt::format("Process uid out of uint32 range: {}", raw));
+			}
+			return std::optional<uint32_t>{ static_cast<uint32_t>(raw) };
+		}
+	}
+
 	ProcessRepository::ProcessRepository(IDatabase& database)
 		: m_db(database)
 	{
@@ -33,11 +52,12 @@ namespace netscope::storage
 				name,
 				exe_path,
 				parent_pid,
-				parent_start_time
+				parent_start_time,
+				uid
 			)
 			VALUES
 			(
-				?, ?, ?, ?, ?, ?, ?
+				?, ?, ?, ?, ?, ?, ?, ?
 			)
 			ON CONFLICT(pid, start_time)
 			DO UPDATE SET
@@ -45,7 +65,8 @@ namespace netscope::storage
 				name = excluded.name,
 				exe_path = excluded.exe_path,
 				parent_pid = COALESCE(processes.parent_pid, excluded.parent_pid),
-				parent_start_time = COALESCE(processes.parent_start_time, excluded.parent_start_time);
+				parent_start_time = COALESCE(processes.parent_start_time, excluded.parent_start_time),
+				uid = COALESCE(processes.uid, excluded.uid);
 		)sql";
 
 		std::unique_ptr<Statement> statement;
@@ -91,6 +112,12 @@ namespace netscope::storage
 		if (!result)
 			return result;
 
+		result = process.uid.has_value()
+			? statement->Bind(8, static_cast<int64_t>(*process.uid))
+			: statement->BindNull(8);
+		if (!result)
+			return result;
+
 		if (statement->Execute() != StepResult::DONE)
 		{
 			return DatabaseResult::Failure(DatabaseStatus::FAILED, DatabaseError::STEP_FAILED, "Sql Step execution Failed.");
@@ -108,7 +135,8 @@ namespace netscope::storage
 				name,
 				exe_path,
 				parent_pid,
-				parent_start_time
+				parent_start_time,
+				uid
 			FROM processes
 			WHERE pid = ?
 			AND start_time = ?;
@@ -143,6 +171,12 @@ namespace netscope::storage
 			return DatabaseResult::Failure(DatabaseStatus::FAILED, DatabaseError::STEP_FAILED, "Sql Step execution Failed.");
 		}
 
+		auto uidRes = ReadOptionalUid(*statement, 7);
+		if (!uidRes.HasValue())
+		{
+			return uidRes.Error();
+		}
+
 		process::ProcessInfo process{};
 		process.pid = statement->GetInt32(0);
 		process.start_time = statement->GetInt64(1);
@@ -154,6 +188,7 @@ namespace netscope::storage
 		process.exe_path = statement->GetText(4);
 		process.parent_pid = statement->IsNull(5) ? 0u : statement->GetInt32(5);
 		process.parent_start_time = statement->IsNull(6) ? 0ULL : statement->GetInt64(6);
+		process.uid = uidRes.Value();
 
 		return process;
 	}
@@ -205,7 +240,7 @@ namespace netscope::storage
 	Expected<std::vector<OpenProcessRecord>, DatabaseResult> ProcessRepository::GetOpenProcesses()
 	{
 		constexpr auto Sql = R"sql(
-			SELECT process_id, pid, start_time, name, exe_path, parent_pid, parent_start_time
+			SELECT process_id, pid, start_time, name, exe_path, parent_pid, parent_start_time, uid
 			FROM processes
 			WHERE end_time IS NULL;
 		)sql";
@@ -221,6 +256,12 @@ namespace netscope::storage
 		StepResult step = StepResult::DONE;
 		while ((step = statement->Execute()) == StepResult::ROW)
 		{
+			auto uidRes = ReadOptionalUid(*statement, 7);
+			if (!uidRes.HasValue())
+			{
+				return uidRes.Error();
+			}
+
 			OpenProcessRecord rec{};
 			rec.processId = static_cast<int64_t>(statement->GetInt64(0));
 			rec.info.pid = statement->GetInt32(1);
@@ -229,6 +270,7 @@ namespace netscope::storage
 			rec.info.exe_path = statement->GetText(4);
 			rec.info.parent_pid = statement->IsNull(5) ? 0u : statement->GetInt32(5);
 			rec.info.parent_start_time = statement->IsNull(6) ? 0ULL : statement->GetInt64(6);
+			rec.info.uid = uidRes.Value();
 			records.push_back(std::move(rec));
 		}
 

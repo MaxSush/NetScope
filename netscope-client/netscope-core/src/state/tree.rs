@@ -457,6 +457,7 @@ mod tests {
             name: name.to_owned(),
             exe_path: String::from("/usr/lib/firefox/firefox"),
             end_time: None,
+            uid: Some(1000),
         }
     }
 
@@ -483,6 +484,7 @@ mod tests {
             flow_key,
             FlowRecord {
                 key: flow_key,
+                uid: Some(1000),
                 db_flow_id: None,
                 ipc_flow_id: Some(1),
                 hostname: None,
@@ -585,6 +587,7 @@ mod tests {
             fk1,
             FlowRecord {
                 key: fk1,
+                uid: Some(1000),
                 db_flow_id: None,
                 ipc_flow_id: Some(1),
                 hostname: None,
@@ -606,6 +609,7 @@ mod tests {
             fk2,
             FlowRecord {
                 key: fk2,
+                uid: Some(1000),
                 db_flow_id: None,
                 ipc_flow_id: Some(2),
                 hostname: None,

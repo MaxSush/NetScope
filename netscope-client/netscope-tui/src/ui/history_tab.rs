@@ -24,9 +24,19 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
             render_message(
                 frame,
                 chunks[1],
-                " SQLite History ",
-                "Database path is not available yet.\nStart netscoped (or configure [general].database_path) to inspect closed flows and hourly/daily rollups.",
+                " History Unavailable ",
+                "Neither daemon IPC nor SQLite database is configured.\nStart netscoped (or configure [general].database_path) to inspect closed flows and hourly/daily rollups.",
                 Color::Yellow,
+            );
+            return;
+        }
+        HistoryLoadStatus::WaitingForDaemon => {
+            render_message(
+                frame,
+                chunks[1],
+                " History ",
+                "Waiting for daemon connection to load history...",
+                Color::Cyan,
             );
             return;
         }
@@ -34,8 +44,8 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
             render_message(
                 frame,
                 chunks[1],
-                " SQLite History Error ",
-                &format!("Failed to load SQLite history:\n{err}\n\nPress [r] to retry."),
+                " History Error ",
+                &format!("Failed to load history:\n{err}\n\nPress [r] to retry."),
                 Color::Red,
             );
             return;
@@ -61,10 +71,11 @@ fn render_section_bar(frame: &mut Frame<'_>, area: Rect, app: &App) {
         .collect();
 
     let status_note = match &app.history_status {
-        HistoryLoadStatus::NoDatabaseConfigured => "No DB",
+        HistoryLoadStatus::NoDatabaseConfigured => "Unavailable",
+        HistoryLoadStatus::WaitingForDaemon => "Connecting...",
         HistoryLoadStatus::Idle => "Idle",
         HistoryLoadStatus::Loading => "Loading...",
-        HistoryLoadStatus::Loaded => "SQLite Ready ([r] Refresh)",
+        HistoryLoadStatus::Loaded => "History Ready ([r] Refresh)",
         HistoryLoadStatus::Error(_) => "Error ([r] Retry)",
     };
 
@@ -189,6 +200,17 @@ fn render_process_rollups(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
 }
 
 fn render_interface_rollups(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
+    if app.history.interface_rollups_restricted {
+        render_message(
+            frame,
+            area,
+            " Interface Rollups (Admin Only) ",
+            "System-wide per-interface historical rollups are restricted to root.\nRun `sudo netscope-tui` to view whole-system interface bandwidth history.",
+            Color::Yellow,
+        );
+        return;
+    }
+
     let bucket_col = if app.history_section == HistorySection::InterfaceHourly {
         "HOUR (UTC)"
     } else {

@@ -11,16 +11,17 @@ use clap::Parser;
 use crossterm::event::{Event, EventStream};
 use futures::StreamExt;
 use netscope_core::config::ClientConfig;
+use netscope_core::error::StorageError;
 use netscope_core::format::{format_bytes, format_duration_ms, truncate_ellipsis};
-use netscope_core::ipc::{IpcClient, IpcClientConfig};
-use netscope_core::model::ConnectionHealth;
+use netscope_core::ipc::{IpcClient, IpcClientConfig, IpcCommand};
+use netscope_core::model::{ConnectionHealth, HistoryBundle, HistoryQuery};
 use netscope_core::state::StreamEvent;
 use netscope_core::storage::DatabaseReader;
 use tokio::sync::{mpsc, watch};
 use tracing_appender::non_blocking::WorkerGuard;
 use tracing_subscriber::EnvFilter;
 
-use crate::app::{App, HistoryBundle};
+use crate::app::App;
 use crate::cli::Cli;
 use crate::terminal::TerminalGuard;
 
@@ -95,8 +96,7 @@ async fn main() -> ExitCode {
                 return ExitCode::FAILURE;
             }
         };
-        let db = config.database_path.filter(|p| p.exists());
-        (Some(sock), db)
+        (Some(sock), config.database_path.clone())
     };
 
     if let Err(err) = run_tui(
@@ -119,10 +119,17 @@ fn require_existing_db_path(config: &ClientConfig) -> Result<PathBuf, String> {
     let db_path = config
         .require_database_path()
         .map_err(|err| format!("Configuration error: {err}"))?;
-    if !db_path.exists() {
-        return Err(format!("Database file not found: {}", db_path.display()));
+    match DatabaseReader::open_read_only(db_path) {
+        Ok(_) => Ok(db_path.to_path_buf()),
+        Err(StorageError::DatabaseNotFound(p)) => {
+            Err(format!("Database file not found: {}", p.display()))
+        }
+        Err(StorageError::PermissionDenied(p)) => Err(format!(
+            "Permission denied reading database {}: run with `sudo netscope-tui` for --offline / --dump-db (live mode works without sudo via daemon IPC)",
+            p.display()
+        )),
+        Err(err) => Err(format!("Failed to open database {}: {err}", db_path.display())),
     }
-    Ok(db_path.to_path_buf())
 }
 
 fn init_logging(log_path: &Path) -> Result<WorkerGuard, Box<dyn std::error::Error>> {
@@ -155,7 +162,8 @@ async fn run_tui(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut term = TerminalGuard::enter()?;
     let mut app = App::new();
-    app.set_database_available(database_path.is_some());
+    let is_live = socket_path.is_some();
+    app.configure_history_source(is_live, database_path.is_some());
 
     let (tx, mut rx) = mpsc::channel::<StreamEvent>(2048);
     // Keep one sender handle alive in this task so `rx.recv()` does not break
@@ -163,14 +171,16 @@ async fn run_tui(
     let _keep_stream_tx = tx.clone();
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
 
-    let worker = if let Some(sock) = socket_path {
+    let (worker, cmd_tx) = if let Some(sock) = socket_path {
+        let (cmd_tx, cmd_rx) = mpsc::channel::<IpcCommand>(8);
         let client = IpcClient::new(IpcClientConfig {
             socket_path: sock,
             database_path: database_path.clone(),
         });
-        Some(tokio::spawn(async move {
-            client.run(tx, shutdown_rx).await;
-        }))
+        let handle = tokio::spawn(async move {
+            client.run_with_commands(tx, cmd_rx, shutdown_rx).await;
+        });
+        (Some(handle), Some(cmd_tx))
     } else {
         let db_for_offline = database_path.clone();
         tokio::spawn(async move {
@@ -196,7 +206,7 @@ async fn run_tui(
                 }
             }
         });
-        None
+        (None, None)
     };
 
     let (hist_tx, mut hist_rx) = mpsc::channel::<Result<HistoryBundle, String>>(4);
@@ -210,16 +220,19 @@ async fn run_tui(
     let mut needs_redraw = true;
 
     while !app.should_quit {
-        if let Some(db_path) = database_path
-            .as_ref()
-            .filter(|_| app.take_history_reload_request())
-        {
-            let db_clone = db_path.clone();
-            let tx_clone = hist_tx.clone();
-            tokio::spawn(async move {
-                let res = load_history_bundle_async(db_clone).await;
-                let _ = tx_clone.send(res).await;
-            });
+        if app.take_history_reload_request() {
+            if let Some(ipc_cmd_tx) = &cmd_tx {
+                if let Err(err) = ipc_cmd_tx.try_send(IpcCommand::FetchHistory(HistoryQuery::default())) {
+                    app.apply_history_result(Err(format!("Failed sending IPC history request: {err}")));
+                }
+            } else if let Some(db_path) = &database_path {
+                let db_clone = db_path.clone();
+                let tx_clone = hist_tx.clone();
+                tokio::spawn(async move {
+                    let res = load_history_bundle_async(db_clone).await;
+                    let _ = tx_clone.send(res).await;
+                });
+            }
         }
 
         if needs_redraw && last_draw.elapsed() >= MAX_RENDER_INTERVAL {
@@ -315,7 +328,24 @@ fn log_stream_milestone(event: &StreamEvent) {
         ),
         StreamEvent::StateReset => tracing::warn!("Daemon instance changed; state reset"),
         StreamEvent::DaemonConnected(h) => {
-            tracing::info!(pid = h.daemon_pid, seq = h.current_seq, "Daemon connected")
+            tracing::info!(
+                pid = h.daemon_pid,
+                seq = h.current_seq,
+                is_admin = h.is_admin,
+                client_uid = h.client_uid,
+                "Daemon connected"
+            );
+        }
+        StreamEvent::HistoryLoaded(h) => {
+            tracing::info!(
+                closed = h.closed_flows.len(),
+                proc_hourly = h.process_hourly.len(),
+                restricted = h.interface_rollups_restricted,
+                "Loaded history bundle"
+            );
+        }
+        StreamEvent::HistoryFailed(err) => {
+            tracing::warn!(error = %err, "Failed loading history over IPC");
         }
         StreamEvent::ProcessEvent(_) | StreamEvent::FlowDelta(_) | StreamEvent::Heartbeat(_) => {}
     }
@@ -335,21 +365,9 @@ async fn load_snapshot_for_offline(
 async fn load_history_bundle_async(db_path: PathBuf) -> Result<HistoryBundle, String> {
     tokio::task::spawn_blocking(move || {
         let reader = DatabaseReader::open_read_only(&db_path).map_err(|e| e.to_string())?;
-        Ok(HistoryBundle {
-            closed_flows: reader.recent_closed_flows(200).map_err(|e| e.to_string())?,
-            process_hourly: reader
-                .process_hourly_bandwidth(0, 200)
-                .map_err(|e| e.to_string())?,
-            process_daily: reader
-                .process_daily_bandwidth(0, 100)
-                .map_err(|e| e.to_string())?,
-            interface_hourly: reader
-                .interface_hourly_bandwidth(0, 200)
-                .map_err(|e| e.to_string())?,
-            interface_daily: reader
-                .interface_daily_bandwidth(0, 100)
-                .map_err(|e| e.to_string())?,
-        })
+        reader
+            .load_history_bundle(&HistoryQuery::default(), None)
+            .map_err(|e| e.to_string())
     })
     .await
     .map_err(|e| format!("history task panicked: {e}"))?

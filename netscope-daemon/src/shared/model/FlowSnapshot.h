@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include "FlowKey.h"
 #include "FlowStatistics.h"
 #include "FlowState.h"
@@ -33,6 +34,8 @@ namespace netscope::flow
 		Protocol protocol{ Protocol::UNKNOWN };
 
 		pid_t pid;
+		uint64_t process_start_time = 0;
+		std::optional<uint32_t> uid;
 		FlowStatistics statistics;
 
 		System_TimePoint firstSeen;

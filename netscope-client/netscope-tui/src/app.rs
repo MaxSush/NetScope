@@ -4,8 +4,8 @@ use std::time::Instant;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use netscope_core::model::{
-    FlowRecord, InterfaceBandwidthRollup, InterfaceSummary, ProcessBandwidthRollup, ProcessKey,
-    ProcessSummary,
+    ConnectionHealth, FlowRecord, HistoryBundle, InterfaceBandwidthRollup, InterfaceSummary,
+    ProcessBandwidthRollup, ProcessKey, ProcessSummary,
 };
 use netscope_core::state::{
     NetscopeState, ProcessSortBy, ProcessTreeRow, SortDirection, StreamEvent,
@@ -184,18 +184,10 @@ pub enum ActiveModal {
     FlowDetail(Box<FlowRecord>),
 }
 
-#[derive(Debug, Clone, Default)]
-pub struct HistoryBundle {
-    pub closed_flows: Vec<FlowRecord>,
-    pub process_hourly: Vec<ProcessBandwidthRollup>,
-    pub process_daily: Vec<ProcessBandwidthRollup>,
-    pub interface_hourly: Vec<InterfaceBandwidthRollup>,
-    pub interface_daily: Vec<InterfaceBandwidthRollup>,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HistoryLoadStatus {
     NoDatabaseConfigured,
+    WaitingForDaemon,
     Idle,
     Loading,
     Loaded,
@@ -234,6 +226,7 @@ pub struct App {
     pub history: HistoryBundle,
     pub history_status: HistoryLoadStatus,
     history_reload_pending: bool,
+    live_ipc_mode: bool,
     pub should_quit: bool,
     connected_uptime_anchor: Option<(Instant, u64)>,
 }
@@ -271,8 +264,21 @@ impl App {
             history: HistoryBundle::default(),
             history_status: HistoryLoadStatus::Idle,
             history_reload_pending: false,
+            live_ipc_mode: false,
             should_quit: false,
             connected_uptime_anchor: None,
+        }
+    }
+
+    /// Configures initial history source (`live_ipc = true` loads over daemon UDS RPC on connect;
+    /// otherwise `--offline` loads from SQLite if `db_available` is true).
+    pub fn configure_history_source(&mut self, live_ipc: bool, db_available: bool) {
+        self.live_ipc_mode = live_ipc;
+        if live_ipc {
+            self.history_status = HistoryLoadStatus::WaitingForDaemon;
+            self.history_reload_pending = false;
+        } else {
+            self.set_database_available(db_available);
         }
     }
 
@@ -313,24 +319,47 @@ impl App {
     }
 
     pub fn apply_stream_event(&mut self, event: StreamEvent) {
-        match &event {
-            StreamEvent::DaemonConnected(hello) => {
-                self.connected_uptime_anchor = Some((Instant::now(), hello.uptime_ms));
+        match event {
+            StreamEvent::HistoryLoaded(bundle) => {
+                self.apply_history_result(Ok(bundle));
+                return;
             }
-            StreamEvent::StateReset => {
-                self.connected_uptime_anchor = None;
-                self.expanded.clear();
-                self.seen_parents.clear();
-                if self.frozen.is_none() {
-                    self.selected_process = None;
+            StreamEvent::HistoryFailed(err) => {
+                self.apply_history_result(Err(err));
+                return;
+            }
+            ref other => {
+                match other {
+                    StreamEvent::DaemonConnected(hello) => {
+                        self.connected_uptime_anchor = Some((Instant::now(), hello.uptime_ms));
+                        if self.live_ipc_mode
+                            && matches!(
+                                self.history_status,
+                                HistoryLoadStatus::Idle
+                                    | HistoryLoadStatus::WaitingForDaemon
+                                    | HistoryLoadStatus::Error(_)
+                            )
+                        {
+                            self.history_status = HistoryLoadStatus::Loading;
+                            self.history_reload_pending = true;
+                        }
+                    }
+                    StreamEvent::StateReset => {
+                        self.connected_uptime_anchor = None;
+                        self.expanded.clear();
+                        self.seen_parents.clear();
+                        if self.frozen.is_none() {
+                            self.selected_process = None;
+                        }
+                    }
+                    StreamEvent::HealthChanged(health)
+                        if !matches!(health, ConnectionHealth::Live) =>
+                    {
+                        self.connected_uptime_anchor = None;
+                    }
+                    _ => {}
                 }
             }
-            StreamEvent::HealthChanged(health)
-                if !matches!(health, netscope_core::model::ConnectionHealth::Live) =>
-            {
-                self.connected_uptime_anchor = None;
-            }
-            _ => {}
         }
 
         self.state.apply_stream_event(event);
@@ -1101,6 +1130,7 @@ mod tests {
             key,
             end_time: None,
             parent,
+            uid: Some(1000),
             name: String::from(name),
             exe_path: format!("/usr/bin/{name}"),
         })
@@ -1119,6 +1149,7 @@ mod tests {
             flow_id,
             pid: key.pid,
             process_start_time: key.start_time,
+            uid: Some(1000),
             source: Endpoint::new(
                 IpAddr::V4(Ipv4Addr::new(10, 0, 2, 15)),
                 40_000 + flow_id as u16,
@@ -1279,6 +1310,7 @@ mod tests {
             key: proc_key,
             end_time: None,
             parent: None,
+            uid: Some(1000),
             name: String::from("curl"),
             exe_path: String::from("/usr/bin/curl"),
         }));
@@ -1295,6 +1327,7 @@ mod tests {
             flow_id: 1,
             pid: 500,
             process_start_time: 1000,
+            uid: Some(1000),
             source: Endpoint::new(IpAddr::V4(Ipv4Addr::new(10, 0, 2, 15)), 41234),
             destination: Endpoint::new(IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)), 443),
             protocol: Protocol::Tcp,
@@ -1357,6 +1390,7 @@ mod tests {
             key: proc_key,
             end_time: None,
             parent: None,
+            uid: Some(1000),
             name: String::from("curl"),
             exe_path: String::from("/usr/bin/curl"),
         }));
@@ -1369,6 +1403,7 @@ mod tests {
                     flow_id,
                     pid: 777,
                     process_start_time: 1000,
+                    uid: Some(1000),
                     source: Endpoint::new(IpAddr::V4(Ipv4Addr::new(10, 0, 2, 15)), port),
                     destination: Endpoint::new(IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)), 443),
                     protocol: Protocol::Tcp,
@@ -1411,5 +1446,36 @@ mod tests {
             .map(|f| f.key.local.port)
             .collect();
         assert_eq!(proc_ports, vec![5004, 5003, 5005, 5002, 5001]);
+    }
+
+    #[test]
+    fn live_ipc_mode_requests_and_applies_history_on_connect() {
+        let mut app = App::new();
+        app.configure_history_source(true, false);
+        assert_eq!(app.history_status, HistoryLoadStatus::WaitingForDaemon);
+        assert!(!app.take_history_reload_request());
+
+        app.apply_stream_event(StreamEvent::DaemonConnected(netscope_core::ipc::DaemonHelloFrame {
+            instance_id: 9,
+            protocol_version: 1,
+            schema_version: 4,
+            daemon_pid: 123,
+            uptime_ms: 1000,
+            current_seq: 5,
+            active_flow_count: 1,
+            is_admin: false,
+            client_uid: 1000,
+        }));
+        assert_eq!(app.history_status, HistoryLoadStatus::Loading);
+        assert!(app.take_history_reload_request());
+        assert!(!app.take_history_reload_request());
+
+        let bundle = HistoryBundle {
+            interface_rollups_restricted: true,
+            ..HistoryBundle::default()
+        };
+        app.apply_stream_event(StreamEvent::HistoryLoaded(bundle));
+        assert_eq!(app.history_status, HistoryLoadStatus::Loaded);
+        assert!(app.history.interface_rollups_restricted);
     }
 }

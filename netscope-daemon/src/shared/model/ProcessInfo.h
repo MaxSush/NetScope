@@ -16,5 +16,7 @@ namespace netscope::process
 		// Accepted NetScope hierarchy parent ((0, 0) when root or boundary stopped).
 		uint32_t parent_pid = 0;
 		uint64_t parent_start_time = 0;
+		// First-observed effective owner UID (/proc/<pid> st_uid); nullopt = unknown (admin-only).
+		std::optional<uint32_t> uid;
 	};
 }

@@ -4,8 +4,10 @@
 #include <logger/Logger.h>
 #include <filesystem>
 #include <fstream>
+#include <cstdlib>
 #include <string>
 #include <vector>
+#include <unistd.h>
 
 namespace fs = std::filesystem;
 using namespace netscope;
@@ -35,6 +37,14 @@ protected:
         return path;
     }
 
+    Config LoadIsolated(const std::optional<std::string>& overridePath = std::nullopt) const
+    {
+        return ConfigLoader::Load(
+            overridePath,
+            (m_tempDir / "missing_system_config.toml").string(),
+            std::string{});
+    }
+
     fs::path m_tempDir;
 };
 
@@ -42,7 +52,7 @@ protected:
 TEST_F(ConfigLoaderTest, Load_Empty_ReturnsDefaults)
 {
     // Pass a path that doesn't exist
-    Config config = ConfigLoader::Load("non_existent_file.toml");
+    Config config = LoadIsolated("non_existent_file.toml");
     Config defaults; // Default constructed for comparison
 
     EXPECT_EQ(config.databasePath, defaults.databasePath);
@@ -70,7 +80,7 @@ retention_hours = 24
     )";
 
     std::string configPath = CreateTempConfigFile("override.toml", tomlContent);
-    Config config = ConfigLoader::Load(configPath);
+    Config config = LoadIsolated(configPath);
 
     EXPECT_EQ(config.databasePath, "/custom/path/db.sqlite");
     EXPECT_EQ(config.logLevel, "debug");
@@ -93,7 +103,7 @@ broken_key = [ [ [ not valid toml
     
     // Should not throw, should just log error and return what it managed to parse (or defaults if it failed early)
     EXPECT_NO_THROW({
-        Config config = ConfigLoader::Load(configPath);
+        Config config = LoadIsolated(configPath);
         Config defaults;
         // Since it's malformed, it might fail to parse entirely and just return defaults.
         EXPECT_EQ(config.flowIdleTimeout, defaults.flowIdleTimeout);
@@ -109,7 +119,7 @@ interval_secs = 42
     )";
 
     std::string configPath = CreateTempConfigFile("partial.toml", tomlContent);
-    Config config = ConfigLoader::Load(configPath);
+    Config config = LoadIsolated(configPath);
     Config defaults;
 
     // The provided value should be updated
@@ -129,7 +139,7 @@ ignored_processes = ["curl", "wget", "systemd-resolved"]
     )";
 
     std::string configPath = CreateTempConfigFile("ignored.toml", tomlContent);
-    Config config = ConfigLoader::Load(configPath);
+    Config config = LoadIsolated(configPath);
 
     EXPECT_EQ(config.ignoredProcesses.size(), 3);
     EXPECT_TRUE(config.ignoredProcesses.count("curl"));
@@ -156,7 +166,7 @@ check_interval_secs = 1800
     )";
 
     std::string configPath = CreateTempConfigFile("phase2_options.toml", tomlContent);
-    Config config = ConfigLoader::Load(configPath);
+    Config config = LoadIsolated(configPath);
 
     EXPECT_EQ(config.hostnameBpfObjectPath, "/usr/lib/netscope/hostname_capture.bpf.o");
     EXPECT_EQ(config.rawQueueCapacity, 32768u);
@@ -167,7 +177,7 @@ check_interval_secs = 1800
 
     // Missing explicit override file must warn without throwing and return defaults
     EXPECT_NO_THROW({
-        Config missingCfg = ConfigLoader::Load("/tmp/netscope_test_configs/nonexistent_override_phase2.toml");
+        Config missingCfg = LoadIsolated("/tmp/netscope_test_configs/nonexistent_override_phase2.toml");
         Config defaults;
         EXPECT_EQ(missingCfg.rawQueueCapacity, defaults.rawQueueCapacity);
         EXPECT_EQ(missingCfg.persistenceQueueCapacity, defaults.persistenceQueueCapacity);
@@ -199,7 +209,7 @@ log_max_files = 2
     )";
 
     std::string configPath = CreateTempConfigFile("logging_options.toml", tomlContent);
-    Config config = ConfigLoader::Load(configPath);
+    Config config = LoadIsolated(configPath);
 
     EXPECT_EQ(config.logLevel, "debug");
     EXPECT_EQ(config.logFilePath, logPath);
@@ -265,4 +275,62 @@ TEST_F(ConfigLoaderTest, RuntimeInfo_WritesAndFallsBackAtomically)
     const std::string normalized = NormalizeAbsolutePath("a/b/../c.db");
     EXPECT_EQ(fs::path(normalized).is_absolute(), true);
     EXPECT_EQ(normalized.find(".."), std::string::npos);
+}
+
+// 9. Unreadable user config directory (e.g., systemd ProtectHome=yes) does not crash ConfigLoader::Load
+TEST_F(ConfigLoaderTest, Load_SkipsUnreadableUserConfigWithoutThrowing)
+{
+    if (::geteuid() == 0)
+    {
+        GTEST_SKIP() << "chmod 0000 is bypassed when running as root";
+    }
+
+    const fs::path blockedHome = m_tempDir / "protected_home";
+    fs::create_directories(blockedHome / "netscope");
+    std::error_code ec;
+    fs::permissions(blockedHome, fs::perms::none, fs::perm_options::replace, ec);
+    ASSERT_FALSE(ec);
+
+    struct EnvGuard
+    {
+        std::string key;
+        std::optional<std::string> prev;
+        fs::path restoreDir;
+
+        ~EnvGuard()
+        {
+            std::error_code cleanupEc;
+            fs::permissions(restoreDir, fs::perms::owner_all, fs::perm_options::replace, cleanupEc);
+            if (prev.has_value())
+            {
+                ::setenv(key.c_str(), prev->c_str(), 1);
+            }
+            else
+            {
+                ::unsetenv(key.c_str());
+            }
+        }
+    };
+
+    const char* existing = std::getenv("XDG_CONFIG_HOME");
+    EnvGuard guard{
+        "XDG_CONFIG_HOME",
+        existing ? std::optional<std::string>(existing) : std::nullopt,
+        blockedHome
+    };
+    ::setenv("XDG_CONFIG_HOME", blockedHome.c_str(), 1);
+
+    const std::string overridePath = CreateTempConfigFile("override_after_blocked_home.toml", R"(
+[general]
+log_level = "warn"
+)");
+
+    Config config;
+    EXPECT_NO_THROW({
+        config = ConfigLoader::Load(
+            overridePath,
+            (m_tempDir / "missing_system_config.toml").string());
+    });
+    EXPECT_EQ(config.logLevel, "warn");
+    EXPECT_EQ(config.loadedConfigPath, fs::absolute(overridePath).lexically_normal().string());
 }
