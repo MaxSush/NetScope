@@ -23,5 +23,9 @@ target_compile_options(NetScope PRIVATE
     -Wpedantic
 )
 
+target_compile_definitions(NetScope PRIVATE
+    NETSCOPE_VERSION="${PROJECT_VERSION}"
+)
+
 install(TARGETS NetScope RUNTIME DESTINATION bin)
 

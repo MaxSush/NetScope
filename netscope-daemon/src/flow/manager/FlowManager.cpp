@@ -42,6 +42,7 @@ namespace netscope::flow
 
 	void FlowManager::Process(processing::LifecycleContext& context)
 	{
+		m_interfaceResolver.RefreshIfExpired();
 		m_Table.UpdateFlowLifeCycle(context);
 	}
 

@@ -69,43 +69,60 @@ namespace netscope::flow
 		}
 	}
 
-	InterfaceResolver::InterfaceResolver()
+	InterfaceResolver::InterfaceResolver(Duration cacheTtl, ClockFn clockFn)
+		: m_cacheTtl(cacheTtl),
+		  m_clock(std::move(clockFn))
 	{
 		Refresh();
 	}
 
-	InterfaceResolver::InterfaceResolver(RouteProbeFn routeProbe)
-		: m_routeProbe(std::move(routeProbe))
+	InterfaceResolver::InterfaceResolver(
+		RouteProbeFn routeProbe,
+		Duration cacheTtl,
+		ClockFn clockFn)
+		: m_cacheTtl(cacheTtl),
+		  m_routeProbe(std::move(routeProbe)),
+		  m_clock(std::move(clockFn))
 	{
 		Refresh();
 	}
 
-	std::string InterfaceResolver::Resolve(uint32_t ifindex) const
+	InterfaceResolver::InterfaceResolver(InterfaceResolver&& other) noexcept
 	{
-		if (ifindex == 0)
-		{
-			return "unknown";
-		}
-
-		auto it = m_cache.find(ifindex);
-		if (it != m_cache.end())
-		{
-			return it->second;
-		}
-
-		char name[IF_NAMESIZE];
-		if (if_indextoname(ifindex, name))
-		{
-			return std::string(name);
-		}
-
-		return "unknown";
+		std::lock_guard lock(other.m_mutex);
+		m_cache = std::move(other.m_cache);
+		m_routeCache = std::move(other.m_routeCache);
+		m_cacheExpiresAt = other.m_cacheExpiresAt;
+		m_cacheTtl = other.m_cacheTtl;
+		m_routeProbe = std::move(other.m_routeProbe);
+		m_clock = std::move(other.m_clock);
 	}
 
-	void InterfaceResolver::Refresh()
+	InterfaceResolver& InterfaceResolver::operator=(InterfaceResolver&& other) noexcept
+	{
+		if (this == &other)
+		{
+			return *this;
+		}
+		std::scoped_lock lock(m_mutex, other.m_mutex);
+		m_cache = std::move(other.m_cache);
+		m_routeCache = std::move(other.m_routeCache);
+		m_cacheExpiresAt = other.m_cacheExpiresAt;
+		m_cacheTtl = other.m_cacheTtl;
+		m_routeProbe = std::move(other.m_routeProbe);
+		m_clock = std::move(other.m_clock);
+		return *this;
+	}
+
+	Steady_TimePoint InterfaceResolver::Now() const
+	{
+		return m_clock ? m_clock() : Steady_Clock::now();
+	}
+
+	void InterfaceResolver::RefreshInterfacesLocked(Steady_TimePoint now) const
 	{
 		m_cache.clear();
-		m_routeCache.clear();
+		m_cacheExpiresAt = now + m_cacheTtl;
 
 		struct if_nameindex* interfaces = if_nameindex();
 		if (!interfaces)
@@ -119,6 +136,71 @@ namespace netscope::flow
 		}
 
 		if_freenameindex(interfaces);
+	}
+
+	void InterfaceResolver::PurgeExpiredRoutesLocked(Steady_TimePoint now)
+	{
+		for (auto it = m_routeCache.begin(); it != m_routeCache.end(); )
+		{
+			if (now >= it->second.expiresAt)
+			{
+				it = m_routeCache.erase(it);
+			}
+			else
+			{
+				++it;
+			}
+		}
+	}
+
+	std::string InterfaceResolver::Resolve(uint32_t ifindex) const
+	{
+		if (ifindex == 0)
+		{
+			return "unknown";
+		}
+
+		std::lock_guard lock(m_mutex);
+		const auto now = Now();
+		if (now >= m_cacheExpiresAt)
+		{
+			RefreshInterfacesLocked(now);
+		}
+
+		auto it = m_cache.find(ifindex);
+		if (it != m_cache.end())
+		{
+			return it->second;
+		}
+
+		char name[IF_NAMESIZE];
+		if (if_indextoname(ifindex, name))
+		{
+			std::string resolved(name);
+			m_cache[ifindex] = resolved;
+			return resolved;
+		}
+
+		return "unknown";
+	}
+
+	void InterfaceResolver::Refresh()
+	{
+		std::lock_guard lock(m_mutex);
+		const auto now = Now();
+		m_routeCache.clear();
+		RefreshInterfacesLocked(now);
+	}
+
+	void InterfaceResolver::RefreshIfExpired()
+	{
+		std::lock_guard lock(m_mutex);
+		const auto now = Now();
+		if (now >= m_cacheExpiresAt)
+		{
+			RefreshInterfacesLocked(now);
+		}
+		PurgeExpiredRoutesLocked(now);
 	}
 
 	uint32_t InterfaceResolver::ResolveRouteKernel(const IPAddress& destination)
@@ -189,20 +271,41 @@ namespace netscope::flow
 			return 0;
 		}
 
-		auto it = m_routeCache.find(destination);
-		if (it != m_routeCache.end())
+		RouteProbeFn probeFn;
 		{
-			return it->second;
+			std::lock_guard lock(m_mutex);
+			const auto now = Now();
+			if (now >= m_cacheExpiresAt)
+			{
+				RefreshInterfacesLocked(now);
+			}
+
+			auto it = m_routeCache.find(destination);
+			if (it != m_routeCache.end())
+			{
+				if (now < it->second.expiresAt)
+				{
+					return it->second.ifindex;
+				}
+				m_routeCache.erase(it);
+			}
+			probeFn = m_routeProbe;
 		}
 
-		const uint32_t result = m_routeProbe ? m_routeProbe(destination) : ResolveRouteKernel(destination);
+		const uint32_t result = probeFn ? probeFn(destination) : ResolveRouteKernel(destination);
 		if (result != 0)
 		{
+			std::lock_guard lock(m_mutex);
+			const auto now = Now();
 			if (m_routeCache.size() >= kMaxRouteCacheEntries)
 			{
-				m_routeCache.clear();
+				PurgeExpiredRoutesLocked(now);
+				if (m_routeCache.size() >= kMaxRouteCacheEntries)
+				{
+					m_routeCache.clear();
+				}
 			}
-			m_routeCache[destination] = result;
+			m_routeCache[destination] = RouteCacheEntry{ result, now + m_cacheTtl };
 		}
 		return result;
 	}

@@ -204,6 +204,24 @@ namespace netscope
 			return false;
 		}
 
+		if (bpf_program* udpv6_send_program = bpf_object__find_program_by_name(object, "trace_udpv6_send"))
+		{
+			udpv6SendLink = bpf_program__attach(udpv6_send_program);
+			if (!udpv6SendLink)
+			{
+				LOG_WARN("Failed to attach trace_udpv6_send; native IPv6 UDP egress capture unavailable");
+			}
+		}
+
+		if (bpf_program* udpv6_recv_program = bpf_object__find_program_by_name(object, "trace_udpv6_recv"))
+		{
+			udpv6RecvLink = bpf_program__attach(udpv6_recv_program);
+			if (!udpv6RecvLink)
+			{
+				LOG_WARN("Failed to attach trace_udpv6_recv; native IPv6 UDP ingress capture unavailable");
+			}
+		}
+
 		tracked_map = bpf_object__find_map_by_name(object, "tracked_pids");
 		ringbuf_drops_map = bpf_object__find_map_by_name(object, "ringbuf_drops");
 
@@ -266,6 +284,18 @@ namespace netscope
 		{
 			bpf_link__destroy(udpRecvLink);
 			udpRecvLink = nullptr;
+		}
+
+		if (udpv6SendLink)
+		{
+			bpf_link__destroy(udpv6SendLink);
+			udpv6SendLink = nullptr;
+		}
+
+		if (udpv6RecvLink)
+		{
+			bpf_link__destroy(udpv6RecvLink);
+			udpv6RecvLink = nullptr;
 		}
 
 		if (object)

@@ -12,6 +12,7 @@
 #include <pipeline/LifecycleContext.h>
 #include <pipeline/ProcessingContext.h>
 #include <pipeline/ProcessingPipeline.h>
+#include <time/TimeUtils.h>
 #include <tracker/IBpfTracker.h>
 
 #include <arpa/inet.h>
@@ -370,5 +371,42 @@ namespace
 		EXPECT_EQ(retryResolver.ResolveRoute(dst), 7u);
 		EXPECT_EQ(retryResolver.ResolveRoute(dst), 7u);
 		EXPECT_EQ(calls, 2);
+	}
+
+	TEST_F(NetworkCoordinatorHierarchyTest, InterfaceResolverExpiresCachedRoutesAfterTtl)
+	{
+		Steady_TimePoint fakeNow = Steady_Clock::now();
+		uint32_t activeIfindex = 2u;
+		int probeCalls = 0;
+
+		flow::InterfaceResolver resolver(
+			[&](const flow::IPAddress&) -> uint32_t
+			{
+				++probeCalls;
+				return activeIfindex;
+			},
+			Seconds(30),
+			[&]() { return fakeNow; });
+
+		const auto dst = MakeIPv4("1.1.1.1");
+		EXPECT_EQ(resolver.ResolveRoute(dst), 2u);
+		EXPECT_EQ(probeCalls, 1);
+
+		// Before TTL expires, mid-run route change still hits cache.
+		activeIfindex = 9u;
+		fakeNow += Seconds(29);
+		EXPECT_EQ(resolver.ResolveRoute(dst), 2u);
+		EXPECT_EQ(probeCalls, 1);
+
+		// At TTL boundary (30s), stale route expires and resolves to new VPN interface 9.
+		fakeNow += Seconds(1);
+		EXPECT_EQ(resolver.ResolveRoute(dst), 9u);
+		EXPECT_EQ(probeCalls, 2);
+
+		// Explicit Refresh() invalidates immediately even before TTL.
+		activeIfindex = 12u;
+		resolver.Refresh();
+		EXPECT_EQ(resolver.ResolveRoute(dst), 12u);
+		EXPECT_EQ(probeCalls, 3);
 	}
 }

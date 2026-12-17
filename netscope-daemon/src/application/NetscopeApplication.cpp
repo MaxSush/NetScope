@@ -6,7 +6,9 @@
 #include <repository/ProcessRepository.h>
 #include <schema/SchemaManager.h>
 
+#include <filesystem>
 #include <random>
+#include <system_error>
 #include <unistd.h>
 
 namespace netscope
@@ -189,10 +191,12 @@ NetscopeApplication::NetscopeApplication(std::function<void()> onUnhealthy)
 		rtInfo.configPath = Config::Get().loadedConfigPath;
 		if (auto rtPath = WriteRuntimeInfo(rtInfo))
 		{
+			m_writtenRuntimePath = *rtPath;
 			LOG_INFO("Runtime info written to {}", *rtPath);
 		}
 		else
 		{
+			m_writtenRuntimePath.clear();
 			LOG_WARN("Failed to write daemon runtime info file");
 		}
 
@@ -255,6 +259,12 @@ NetscopeApplication::NetscopeApplication(std::function<void()> onUnhealthy)
 		if (m_ipcThread.joinable()) 
 		{
 			m_ipcThread.join();
+		}
+		if (!m_writtenRuntimePath.empty())
+		{
+			std::error_code ec;
+			std::filesystem::remove(m_writtenRuntimePath, ec);
+			m_writtenRuntimePath.clear();
 		}
 		m_queryProvider.Close();
 

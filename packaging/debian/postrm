@@ -1,0 +1,66 @@
+#!/bin/bash
+set -euo pipefail
+
+log_info() {
+    printf '==> %s\n' "$*"
+}
+
+log_ok() {
+    printf '    [OK] %s\n' "$*"
+}
+
+log_warn() {
+    printf '    [WARN] %s\n' "$*" >&2
+}
+
+log_error() {
+    printf '    [ERROR] %s\n' "$*" >&2
+}
+
+case "${1:-}" in
+    remove)
+        if command -v deb-systemd-helper >/dev/null 2>&1; then
+            deb-systemd-helper disable 'netscoped.service' >/dev/null || true
+        fi
+        if [ -d /run/systemd/system ]; then
+            systemctl --system daemon-reload >/dev/null || true
+        fi
+        log_ok "NetScope binaries removed (config and database preserved)"
+        ;;
+    purge)
+        log_info "Purging NetScope configuration, state, and service account..."
+        if command -v deb-systemd-helper >/dev/null 2>&1; then
+            deb-systemd-helper purge 'netscoped.service' >/dev/null || true
+        fi
+        if [ -d /run/systemd/system ]; then
+            systemctl --system daemon-reload >/dev/null || true
+        fi
+
+        rm -rf /var/lib/netscope /var/log/netscope /run/netscope /etc/netscope
+
+        if getent passwd netscope >/dev/null 2>&1; then
+            if pgrep -u netscope >/dev/null 2>&1; then
+                log_warn "Processes under 'netscope' are still running; skipping user/group removal"
+            else
+                userdel netscope >/dev/null 2>&1 || true
+                if getent group netscope >/dev/null 2>&1; then
+                    groupdel netscope >/dev/null 2>&1 || true
+                fi
+            fi
+        elif getent group netscope >/dev/null 2>&1; then
+            groupdel netscope >/dev/null 2>&1 || true
+        fi
+        log_ok "Purge completed"
+        ;;
+    upgrade|failed-upgrade|abort-install|abort-upgrade|disappear)
+        if [ -d /run/systemd/system ]; then
+            systemctl --system daemon-reload >/dev/null || true
+        fi
+        ;;
+    *)
+        log_error "postrm called with unknown argument '${1:-}'"
+        exit 1
+        ;;
+esac
+
+exit 0

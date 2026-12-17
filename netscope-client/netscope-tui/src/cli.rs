@@ -1,7 +1,11 @@
 use clap::Parser;
 
 #[derive(Debug, Parser)]
-#[command(name = "netscope-tui", about = "NetScope terminal monitor client")]
+#[command(
+    name = "netscope-tui",
+    version,
+    about = "NetScope terminal monitor client"
+)]
 pub struct Cli {
     /// Rate & UI tick interval in milliseconds (100..=10000)
     #[arg(long, default_value_t = 500, value_parser = clap::value_parser!(u64).range(100..=10_000))]
