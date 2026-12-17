@@ -3,6 +3,7 @@
 #include <condition_variable>
 #include <functional>
 #include <mutex>
+#include <string>
 #include <thread>
 #include <vector>
 #include <event/BoundedEventQueue.h>
@@ -82,6 +83,7 @@ namespace netscope
 		std::atomic<bool> m_stopped{ false };
 
 		bool m_hostnameAvailable = false;
+		std::string m_writtenRuntimePath;
 
 		std::vector<process::ProcessInfo> m_survivingProcesses;
 	};

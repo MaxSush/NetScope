@@ -1,34 +1,59 @@
 #include <time/Timer.h>
 #include <logger/Logger.h>
 #include <NetscopeApplication.h>
+#include <config/CliOptions.h>
 #include <config/ConfigLoader.h>
 #include <config/RuntimeInfo.h>
 
 #include <csignal>
 #include <cstring>
+#include <iostream>
 #include <poll.h>
 #include <pthread.h>
 #include <sys/eventfd.h>
 #include <sys/signalfd.h>
 #include <unistd.h>
 
+#ifndef NETSCOPE_VERSION
+#define NETSCOPE_VERSION "0.1.0"
+#endif
+
 using namespace netscope;
 
 int main(int argc, char* argv[])
 {
-	Logger::Initialize();
-
-	std::optional<std::string> configPath;
-	for (int i = 1; i < argc; ++i)
+	const char* progName = (argc > 0 && argv[0]) ? argv[0] : "netscoped";
+	auto cliRes = ParseDaemonCliArgs(argc, argv);
+	if (!cliRes)
 	{
-		std::string arg = argv[i];
-		if (arg == "--config" && i + 1 < argc)
-		{
-			configPath = argv[++i];
-		}
+		std::cerr << "Error: " << cliRes.Error() << "\n\n"
+			<< FormatDaemonUsage(progName);
+		return 1;
 	}
 
-	Config loadedConfig = ConfigLoader::Load(configPath);
+	const DaemonCliOptions& cli = cliRes.Value();
+	if (cli.showHelp)
+	{
+		std::cout << FormatDaemonUsage(progName);
+		return 0;
+	}
+	if (cli.showVersion)
+	{
+		std::cout << "netscoped " << NETSCOPE_VERSION << '\n';
+		return 0;
+	}
+
+	Logger::Initialize();
+
+	auto configRes = ConfigLoader::LoadStrict(cli.configPath);
+	if (!configRes)
+	{
+		LOG_ERROR("{}", configRes.Error());
+		Logger::Shutdown();
+		return 1;
+	}
+
+	Config loadedConfig = std::move(configRes.Value());
 	loadedConfig.databasePath = NormalizeAbsolutePath(loadedConfig.databasePath);
 	loadedConfig.socketPath = NormalizeAbsolutePath(loadedConfig.socketPath);
 	loadedConfig.logFilePath = NormalizeAbsolutePath(loadedConfig.logFilePath);
@@ -41,7 +66,8 @@ int main(int argc, char* argv[])
 		config.logMaxFiles,
 		config.logLevel);
 
-	LOG_INFO("Netscope starting. Database={} BPF={} HostnameBPF={} Log={}",
+	LOG_INFO("Netscope v{} starting. Database={} BPF={} HostnameBPF={} Log={}",
+		NETSCOPE_VERSION,
 		config.databasePath,
 		config.bpfObjectPath,
 		config.hostnameBpfObjectPath,
@@ -57,6 +83,7 @@ int main(int argc, char* argv[])
 	if (pthread_sigmask(SIG_BLOCK, &mask, nullptr) != 0)
 	{
 		LOG_ERROR("pthread_sigmask failed: {}", std::strerror(errno));
+		Logger::Shutdown();
 		return 1;
 	}
 
@@ -67,6 +94,7 @@ int main(int argc, char* argv[])
 		LOG_ERROR("Failed to create signal/unhealthy fds: {}", std::strerror(errno));
 		if (sfd >= 0) close(sfd);
 		if (unhealthyFd >= 0) close(unhealthyFd);
+		Logger::Shutdown();
 		return 1;
 	}
 

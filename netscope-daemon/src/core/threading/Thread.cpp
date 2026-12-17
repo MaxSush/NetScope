@@ -72,7 +72,7 @@ namespace netscope
 
 	bool Thread::IsRunning() const
 	{
-		return m_isRunning.load(std::memory_order_release);
+		return m_isRunning.load(std::memory_order_acquire);
 	}
 
 	const std::string& Thread::GetName() const

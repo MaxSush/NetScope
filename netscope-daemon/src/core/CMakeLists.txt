@@ -8,6 +8,7 @@ add_library(NetScopeCore STATIC
    "time/TimeUtils.h" 
    "format/ByteFormatter.cpp" "format/ByteFormatter.h" 
    "utilities/Expected.h"
+   "config/CliOptions.h" "config/CliOptions.cpp"
    "config/Config.h" "config/ConfigLoader.cpp"
    "config/RuntimeInfo.h" "config/RuntimeInfo.cpp"
 )

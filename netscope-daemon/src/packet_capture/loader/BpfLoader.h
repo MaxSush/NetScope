@@ -45,6 +45,8 @@ namespace netscope
 
 		bpf_link* udpSendLink = nullptr;
 		bpf_link* udpRecvLink = nullptr;
+		bpf_link* udpv6SendLink = nullptr;
+		bpf_link* udpv6RecvLink = nullptr;
 
 		bpf_map* tracked_map = nullptr;
 		bpf_map* ringbuf_drops_map = nullptr;

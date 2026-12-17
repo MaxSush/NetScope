@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include <config/CliOptions.h>
 #include <config/ConfigLoader.h>
 #include <config/RuntimeInfo.h>
 #include <logger/Logger.h>
@@ -333,4 +334,103 @@ log_level = "warn"
     });
     EXPECT_EQ(config.logLevel, "warn");
     EXPECT_EQ(config.loadedConfigPath, fs::absolute(overridePath).lexically_normal().string());
+}
+
+// 10. Strict config loader fails fast on missing, directory, malformed, or invalid explicit --config
+TEST_F(ConfigLoaderTest, LoadStrict_FailsFastOnMissingMalformedOrInvalidOverride)
+{
+    const std::string missingSys = (m_tempDir / "missing_sys.toml").string();
+
+    // Missing explicit override -> error
+    auto missingRes = ConfigLoader::LoadStrict(
+        (m_tempDir / "does_not_exist.toml").string(),
+        missingSys,
+        std::string{});
+    EXPECT_FALSE(missingRes.HasValue());
+
+    // Directory path as explicit override -> error
+    auto dirRes = ConfigLoader::LoadStrict(
+        m_tempDir.string(),
+        missingSys,
+        std::string{});
+    EXPECT_FALSE(dirRes.HasValue());
+
+    // Malformed TOML -> error
+    const std::string malformed = CreateTempConfigFile("strict_bad.toml", "[general]\nbroken = [ [ [\n");
+    auto malformedRes = ConfigLoader::LoadStrict(malformed, missingSys, std::string{});
+    EXPECT_FALSE(malformedRes.HasValue());
+
+    // Out-of-range integer -> error
+    const std::string negativeCap = CreateTempConfigFile("strict_negative.toml", "[persistence]\nbatch_size = 0\n");
+    auto negRes = ConfigLoader::LoadStrict(negativeCap, missingSys, std::string{});
+    EXPECT_FALSE(negRes.HasValue());
+
+    // Wrong field type -> error
+    const std::string wrongType = CreateTempConfigFile("strict_wrong_type.toml", "[ipc]\nqueue_capacity = \"big\"\n");
+    auto typeRes = ConfigLoader::LoadStrict(wrongType, missingSys, std::string{});
+    EXPECT_FALSE(typeRes.HasValue());
+
+    // No explicit override and missing system/user files -> defaults succeed
+    auto defaultRes = ConfigLoader::LoadStrict(std::nullopt, missingSys, std::string{});
+    ASSERT_TRUE(defaultRes.HasValue());
+    EXPECT_EQ(defaultRes.Value().persistenceBatchSize, 1000u);
+
+    // Valid explicit override -> succeeds
+    const std::string valid = CreateTempConfigFile("strict_ok.toml", "[general]\nlog_level = \"debug\"\n[ipc]\nqueue_capacity = 4096\n");
+    auto validRes = ConfigLoader::LoadStrict(valid, missingSys, std::string{});
+    ASSERT_TRUE(validRes.HasValue());
+    EXPECT_EQ(validRes.Value().logLevel, "debug");
+    EXPECT_EQ(validRes.Value().ipcQueueCapacity, 4096u);
+}
+
+// 11. Daemon CLI parser validates --help, --version, --config, and invalid args
+TEST_F(ConfigLoaderTest, ParseDaemonCliArgs_HandlesFlagsAndRejectsBadInput)
+{
+    {
+        const char* argv[] = { "netscoped", "--help" };
+        auto res = ParseDaemonCliArgs(2, argv);
+        ASSERT_TRUE(res.HasValue());
+        EXPECT_TRUE(res.Value().showHelp);
+        EXPECT_FALSE(res.Value().showVersion);
+    }
+    {
+        const char* argv[] = { "netscoped", "-v" };
+        auto res = ParseDaemonCliArgs(2, argv);
+        ASSERT_TRUE(res.HasValue());
+        EXPECT_TRUE(res.Value().showVersion);
+    }
+    {
+        const char* argv[] = { "netscoped", "--config", "/etc/netscope/netscope-config.toml" };
+        auto res = ParseDaemonCliArgs(3, argv);
+        ASSERT_TRUE(res.HasValue());
+        ASSERT_TRUE(res.Value().configPath.has_value());
+        EXPECT_EQ(*res.Value().configPath, "/etc/netscope/netscope-config.toml");
+    }
+    {
+        const char* argv[] = { "netscoped", "--config=/tmp/custom.toml" };
+        auto res = ParseDaemonCliArgs(2, argv);
+        ASSERT_TRUE(res.HasValue());
+        ASSERT_TRUE(res.Value().configPath.has_value());
+        EXPECT_EQ(*res.Value().configPath, "/tmp/custom.toml");
+    }
+    {
+        const char* argv[] = { "netscoped", "--config" };
+        EXPECT_FALSE(ParseDaemonCliArgs(2, argv).HasValue());
+    }
+    {
+        const char* argv[] = { "netscoped", "--config=" };
+        EXPECT_FALSE(ParseDaemonCliArgs(2, argv).HasValue());
+    }
+    {
+        const char* argv[] = { "netscoped", "--unknown-flag" };
+        EXPECT_FALSE(ParseDaemonCliArgs(2, argv).HasValue());
+    }
+    {
+        const char* argv[] = { "netscoped", "positional" };
+        EXPECT_FALSE(ParseDaemonCliArgs(2, argv).HasValue());
+    }
+    {
+        const char* argv[] = { "netscoped", "--config", "a.toml", "--config=b.toml" };
+        EXPECT_FALSE(ParseDaemonCliArgs(4, argv).HasValue());
+    }
 }

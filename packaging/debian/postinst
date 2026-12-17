@@ -1,0 +1,104 @@
+#!/bin/bash
+set -euo pipefail
+
+log_info() {
+    printf '==> %s\n' "$*"
+}
+
+log_field() {
+    printf '    %-18s : %s\n' "$1" "$2"
+}
+
+log_ok() {
+    printf '    [OK] %s\n' "$*"
+}
+
+log_error() {
+    printf '    [ERROR] %s\n' "$*" >&2
+}
+
+case "${1:-}" in
+    configure)
+        PREV_VERSION="${2:-}"
+        if [ -z "$PREV_VERSION" ]; then
+            log_info "Configuring NetScope"
+        else
+            log_info "Upgrading NetScope (from ${PREV_VERSION})"
+        fi
+
+        if ! getent group netscope >/dev/null 2>&1; then
+            groupadd --system netscope
+        fi
+        if ! getent passwd netscope >/dev/null 2>&1; then
+            useradd --system --no-create-home --shell /usr/sbin/nologin \
+                --gid netscope netscope
+        fi
+
+        install -d -m 0700 -o netscope -g netscope /var/lib/netscope
+        install -d -m 0750 -o netscope -g netscope /var/log/netscope
+
+        # Migrate pre-package root-owned state only on initial .deb installation.
+        if [ -z "$PREV_VERSION" ]; then
+            MIGRATED=0
+            if [ -e /var/lib/netscope/netscope.db ]; then
+                chown -R netscope:netscope /var/lib/netscope
+                chmod 0600 /var/lib/netscope/netscope.db*
+                MIGRATED=1
+            fi
+            if [ -e /var/log/netscope/netscope.log ]; then
+                chown -R netscope:netscope /var/log/netscope
+                MIGRATED=1
+            fi
+            if [ "$MIGRATED" -eq 1 ]; then
+                log_ok "Migrated existing /var/lib/netscope and /var/log/netscope ownership"
+            fi
+        fi
+
+        if command -v deb-systemd-helper >/dev/null 2>&1; then
+            if [ -z "$PREV_VERSION" ]; then
+                deb-systemd-helper enable 'netscoped.service' >/dev/null || true
+            elif deb-systemd-helper --quiet was-enabled 'netscoped.service'; then
+                deb-systemd-helper enable 'netscoped.service' >/dev/null || true
+            else
+                deb-systemd-helper update-state 'netscoped.service' >/dev/null || true
+            fi
+        fi
+
+        if [ -d /run/systemd/system ]; then
+            systemctl --system daemon-reload >/dev/null || true
+            if [ -z "$PREV_VERSION" ]; then
+                if systemctl is-enabled --quiet 'netscoped.service' 2>/dev/null; then
+                    deb-systemd-invoke start 'netscoped.service' >/dev/null || true
+                    if systemctl is-active --quiet 'netscoped.service' 2>/dev/null; then
+                        log_ok "Service enabled and started (netscoped.service)"
+                    else
+                        log_ok "Service enabled (netscoped.service); auto-start skipped or deferred"
+                    fi
+                else
+                    log_ok "Service unit installed (netscoped.service)"
+                fi
+            else
+                deb-systemd-invoke try-restart 'netscoped.service' >/dev/null || true
+                if systemctl is-active --quiet 'netscoped.service' 2>/dev/null; then
+                    log_ok "Service restarted (netscoped.service)"
+                else
+                    log_ok "Service configuration updated (netscoped.service)"
+                fi
+            fi
+        fi
+
+        log_field "System Identity" "netscope:netscope"
+        log_field "State Directory" "/var/lib/netscope (0700)"
+        log_field "Log Directory" "/var/log/netscope (0750)"
+        log_field "Config (conffile)" "/etc/netscope/netscope-config.toml"
+        log_ok "Run 'netscope-tui' (per-user) or 'sudo netscope-tui' (system-wide)"
+        ;;
+    abort-upgrade|abort-remove|abort-deconfigure)
+        ;;
+    *)
+        log_error "postinst called with unknown argument '${1:-}'"
+        exit 1
+        ;;
+esac
+
+exit 0
