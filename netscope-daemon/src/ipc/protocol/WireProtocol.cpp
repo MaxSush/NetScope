@@ -31,6 +31,21 @@ namespace netscope::ipc
 		}
 	}
 
+	void ByteWriter::WriteI64(int64_t val)
+	{
+		WriteU64(static_cast<uint64_t>(val));
+	}
+
+	void ByteWriter::WriteRaw(const void* data, size_t len)
+	{
+		if (len == 0 || data == nullptr)
+		{
+			return;
+		}
+		const auto* bytes = static_cast<const uint8_t*>(data);
+		m_data.insert(m_data.end(), bytes, bytes + len);
+	}
+
 	void ByteWriter::WriteString(std::string_view str)
 	{
 		size_t len = std::min(str.size(), MAX_STRING_LENGTH);
@@ -129,6 +144,16 @@ namespace netscope::ipc
 		}
 		m_pos += 8;
 		return val;
+	}
+
+	std::optional<int64_t> ByteReader::ReadI64()
+	{
+		auto v = ReadU64();
+		if (!v.has_value())
+		{
+			return std::nullopt;
+		}
+		return static_cast<int64_t>(*v);
 	}
 
 	std::optional<std::string> ByteReader::ReadString()

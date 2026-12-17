@@ -2,6 +2,7 @@ pub mod history;
 pub mod snapshot;
 
 use std::fmt::Display;
+use std::io::ErrorKind;
 use std::net::IpAddr;
 use std::path::Path;
 use std::str::FromStr;
@@ -13,10 +14,8 @@ use crate::model::{
 };
 use rusqlite::{Connection, OpenFlags};
 
-// pub use snapshot::
-
 /// Expected SQLite schema version matching `SchemaManager::CURRENT_DB_SCHEMA_VERSION`.
-pub const EXPECTED_DB_SCHEMA_VERSION: u16 = 4;
+pub const EXPECTED_DB_SCHEMA_VERSION: u16 = 5;
 
 pub struct DatabaseReader {
     conn: Connection,
@@ -24,9 +23,21 @@ pub struct DatabaseReader {
 
 impl DatabaseReader {
     /// Opens an existing NetScope SQLite database in read-only, thread-safe (`FULL_MUTEX`) mode.
+    ///
+    /// Probes file accessibility before invoking SQLite because `Path::exists()` masks `EACCES`
+    /// as `false` when `/var/lib/netscope` has mode `0700`.
     pub fn open_read_only(path: &Path) -> Result<Self, StorageError> {
-        if !path.exists() {
-            return Err(StorageError::DatabaseNotFound(path.to_path_buf()));
+        if let Err(err) = std::fs::File::open(path) {
+            return match err.kind() {
+                ErrorKind::NotFound => Err(StorageError::DatabaseNotFound(path.to_path_buf())),
+                ErrorKind::PermissionDenied => {
+                    Err(StorageError::PermissionDenied(path.to_path_buf()))
+                }
+                _ => Err(StorageError::Io {
+                    path: path.to_path_buf(),
+                    source: err,
+                }),
+            };
         }
 
         let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_FULL_MUTEX;
@@ -93,6 +104,7 @@ pub(crate) struct RawProcessRow {
     pub exe_path: String,
     pub parent_pid: Option<i64>,
     pub parent_start_time: Option<i64>,
+    pub uid: Option<i64>,
 }
 
 impl RawProcessRow {
@@ -105,6 +117,7 @@ impl RawProcessRow {
             exe_path: row.get(4)?,
             parent_pid: row.get(5)?,
             parent_start_time: row.get(6)?,
+            uid: row.get(7)?,
         })
     }
 
@@ -112,6 +125,7 @@ impl RawProcessRow {
         let pid = to_u32("pid", self.pid)?;
         let start_time = to_u64("start_time", self.start_time)?;
         let end_time = self.end_time.map(|v| to_u64("end_time", v)).transpose()?;
+        let uid = self.uid.map(|v| to_u32("uid", v)).transpose()?;
 
         let parent = match (self.parent_pid, self.parent_start_time) {
             (Some(ppid), Some(pstart)) => ProcessKey::from_optional_parent(
@@ -127,6 +141,7 @@ impl RawProcessRow {
             name: self.name,
             exe_path: self.exe_path,
             end_time,
+            uid,
         })
     }
 }
@@ -150,6 +165,7 @@ pub(crate) struct RawFlowRow {
     pub last_seen: i64,
     pub state: String,
     pub close_reason: String,
+    pub uid: Option<i64>,
 }
 
 impl RawFlowRow {
@@ -173,6 +189,7 @@ impl RawFlowRow {
             last_seen: row.get(15)?,
             state: row.get(16)?,
             close_reason: row.get(17)?,
+            uid: row.get(18)?,
         })
     }
 
@@ -181,6 +198,7 @@ impl RawFlowRow {
             to_u32("processes.pid", self.pid)?,
             to_u64("processes.start_time", self.start_time)?,
         );
+        let uid = self.uid.map(|v| to_u32("processes.uid", v)).transpose()?;
         let local = Endpoint::new(
             parse_ip("local_address", &self.local_address)?,
             to_u16("local_port", self.local_port)?,
@@ -197,6 +215,7 @@ impl RawFlowRow {
                 local,
                 remote,
             },
+            uid,
             db_flow_id: Some(self.db_flow_id),
             ipc_flow_id: None,
             hostname: self.remote_hostname.filter(|s| !s.is_empty()),
@@ -220,8 +239,8 @@ impl RawFlowRow {
 pub(crate) mod test_support {
     use rusqlite::Connection;
 
-    /// Creates an in-memory SQLite database matching `SchemaManager.cpp` v4 DDL.
-    pub(crate) fn create_v4_schema(conn: &Connection) {
+    /// Creates an in-memory SQLite database matching `SchemaManager.cpp` v5 DDL.
+    pub(crate) fn create_v5_schema(conn: &Connection) {
         conn.execute_batch(
             r#"
             PRAGMA foreign_keys = ON;
@@ -231,7 +250,7 @@ pub(crate) mod test_support {
                 applied_at  INTEGER NOT NULL
             );
             INSERT INTO schema_version (version, description, applied_at)
-            VALUES (4, 'test v4 schema', 1700000000000);
+            VALUES (5, 'test v5 schema', 1700000000000);
 
             CREATE TABLE app_state (
                 key   TEXT PRIMARY KEY,
@@ -247,10 +266,13 @@ pub(crate) mod test_support {
                 exe_path          TEXT NOT NULL DEFAULT '',
                 parent_pid        INTEGER DEFAULT NULL,
                 parent_start_time INTEGER DEFAULT NULL,
+                uid               INTEGER DEFAULT NULL,
                 UNIQUE(pid, start_time)
             );
             CREATE INDEX idx_processes_parent_identity
                 ON processes(parent_pid, parent_start_time);
+            CREATE INDEX idx_processes_uid
+                ON processes(uid);
 
             CREATE TABLE flows (
                 flow_id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -321,6 +343,6 @@ pub(crate) mod test_support {
             );
             "#,
         )
-        .expect("v4 test schema should initialize");
+        .expect("v5 test schema should initialize");
     }
 }

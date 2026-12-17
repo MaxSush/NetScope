@@ -11,7 +11,7 @@ pub struct Cli {
     #[arg(long)]
     pub offline: bool,
 
-    /// Load a SQLite v4 snapshot + recent rollups, print a summary, and exit
+    /// Load a SQLite v5 snapshot + recent rollups, print a summary, and exit
     #[arg(long)]
     pub dump_db: bool,
 }

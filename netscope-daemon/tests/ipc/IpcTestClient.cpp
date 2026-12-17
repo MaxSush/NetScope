@@ -36,6 +36,8 @@ namespace
 		uint64_t uptimeMs = 0;
 		uint64_t currentSeq = 0;
 		uint32_t activeFlowCount = 0;
+		bool isAdmin = false;
+		uint32_t clientUid = 0;
 	};
 
 	bool ReadExact(int fd, uint8_t* dst, size_t len)
@@ -172,18 +174,21 @@ namespace
 		auto uptime = r.ReadU64();
 		auto curSeq = r.ReadU64();
 		auto active = r.ReadU32();
+		auto isAdmin = r.ReadU8();
+		auto clientUid = r.ReadU32();
 
-		if (!instanceId || !proto || !schema || !pid || !uptime || !curSeq || !active || r.Remaining() != 0)
+		if (!instanceId || !proto || !schema || !pid || !uptime || !curSeq || !active ||
+			!isAdmin || !clientUid || r.Remaining() != 0)
 		{
 			std::cerr << "[FAIL] Malformed DAEMON_HELLO frame (remaining=" << r.Remaining() << ")\n";
 			return std::nullopt;
 		}
-		if (*instanceId == 0 || *pid == 0 || *proto != PROTOCOL_VERSION)
+		if (*instanceId == 0 || *pid == 0 || *proto != PROTOCOL_VERSION || *schema != IPC_SCHEMA_VERSION)
 		{
 			std::cerr << "[FAIL] Invalid DAEMON_HELLO fields\n";
 			return std::nullopt;
 		}
-		return DaemonHello{ *instanceId, *proto, *schema, *pid, *uptime, *curSeq, *active };
+		return DaemonHello{ *instanceId, *proto, *schema, *pid, *uptime, *curSeq, *active, *isAdmin != 0, *clientUid };
 	}
 
 	std::optional<uint64_t> ValidateEventFrameAndExtractSeq(const Frame& f)
@@ -197,6 +202,8 @@ namespace
 			auto flowId = r.ReadU64();
 			auto pid = r.ReadU32();
 			auto startTime = r.ReadU64();
+			auto uidKnown = r.ReadU8();
+			auto uid = r.ReadU32();
 			auto srcAddr = r.ReadIPAddress();
 			auto srcPort = r.ReadU16();
 			auto dstAddr = r.ReadIPAddress();
@@ -213,7 +220,7 @@ namespace
 			auto hostname = r.ReadString();
 			auto ifindex = r.ReadU32();
 
-			if (!seq || !changeType || !flowId || !pid || !startTime ||
+			if (!seq || !changeType || !flowId || !pid || !startTime || !uidKnown || !uid ||
 				!srcAddr || !srcPort || !dstAddr || !dstPort || !proto ||
 				!upBytes || !downBytes || !upPkts || !downPkts ||
 				!firstSeen || !lastSeen || !state || !closeReason ||
@@ -227,6 +234,7 @@ namespace
 				<< " type=" << int(*changeType)
 				<< " flow=" << *flowId
 				<< " pid=" << *pid
+				<< " uid=" << (*uidKnown ? std::to_string(*uid) : std::string("unknown"))
 				<< " " << srcAddr->ToString() << ":" << *srcPort
 				<< " -> " << dstAddr->ToString() << ":" << *dstPort
 				<< " host=\"" << *hostname << "\""
@@ -242,17 +250,21 @@ namespace
 			auto endTime = r.ReadU64();
 			auto parentPid = r.ReadU32();
 			auto parentStartTime = r.ReadU64();
+			auto uidKnown = r.ReadU8();
+			auto uid = r.ReadU32();
 			auto name = r.ReadString();
 			auto exe = r.ReadString();
 
 			if (!seq || !change || !pid || !startTime || !endTime ||
-				!parentPid || !parentStartTime || !name || !exe || r.Remaining() != 0)
+				!parentPid || !parentStartTime || !uidKnown || !uid || !name || !exe || r.Remaining() != 0)
 			{
 				std::cerr << "[FAIL] Malformed PROCESS_EVENT (remaining=" << r.Remaining() << ")\n";
 				return std::nullopt;
 			}
 			std::cout << "  PROCESS_EVENT seq=" << *seq << " type=" << int(*change)
-				<< " pid=" << *pid << " ppid=" << *parentPid << " name=" << *name << "\n";
+				<< " pid=" << *pid << " ppid=" << *parentPid
+				<< " uid=" << (*uidKnown ? std::to_string(*uid) : std::string("unknown"))
+				<< " name=" << *name << "\n";
 			return *seq;
 		}
 
@@ -296,7 +308,38 @@ int main(int argc, char* argv[])
 		<< " schema=" << hello->schemaVersion
 		<< " pid=" << hello->daemonPid
 		<< " current_seq=" << hello->currentSeq
-		<< " active_flows=" << hello->activeFlowCount << "\n";
+		<< " active_flows=" << hello->activeFlowCount
+		<< " admin=" << (hello->isAdmin ? "yes" : "no")
+		<< " client_uid=" << hello->clientUid << "\n";
+
+	// Smoke test SNAPSHOT_REQ in AWAITING_HELLO
+	{
+		ByteWriter req;
+		req.WriteU64(1);
+		req.WriteU32(0);
+		req.PrependFrameHeader(FrameType::SNAPSHOT_REQ);
+		if (!SendAll(fd, req.TakeData())) { close(fd); return 1; }
+
+		uint32_t snapChunks = 0;
+		while (true)
+		{
+			auto sf = ReadFrame(fd);
+			if (!sf || sf->frameType != FrameType::SNAPSHOT_RESP)
+			{
+				std::cerr << "[FAIL] Expected SNAPSHOT_RESP\n";
+				close(fd);
+				return 1;
+			}
+			ByteReader sr(sf->body.data(), sf->body.size());
+			sr.ReadU64();
+			sr.ReadU32();
+			auto isLast = sr.ReadU8();
+			++snapChunks;
+			if (!isLast) { close(fd); return 1; }
+			if (*isLast != 0) break;
+		}
+		std::cout << "[PASS] SNAPSHOT_REQ/RESP succeeded (" << snapChunks << " chunks)\n";
+	}
 
 	if (!SendAll(fd, BuildClientHello(PROTOCOL_VERSION, 0))) { close(fd); return 1; }
 
@@ -329,13 +372,16 @@ int main(int argc, char* argv[])
 		ByteReader ackR(resp->body.data(), resp->body.size());
 		auto replayStart = ackR.ReadU64();
 		auto replayCount = ackR.ReadU32();
-		if (!replayStart || !replayCount || ackR.Remaining() != 0)
+		auto replayEnd = ackR.ReadU64();
+		if (!replayStart || !replayCount || !replayEnd || ackR.Remaining() != 0)
 		{
 			std::cerr << "[FAIL] Malformed ACK\n";
 			close(fd);
 			return 1;
 		}
-		std::cout << "[PASS] ACK: replay_start=" << *replayStart << " replay_count=" << *replayCount << "\n";
+		std::cout << "[PASS] ACK: replay_start=" << *replayStart
+			<< " replay_count=" << *replayCount
+			<< " replay_end=" << *replayEnd << "\n";
 	}
 
 	// Test 10 (server-side): send unknown frame 0x7F while LIVE; server must not disconnect
@@ -396,6 +442,51 @@ int main(int argc, char* argv[])
 	}
 
 	std::cout << "[PASS] Streamed " << eventCount << " monotonic events + heartbeat\n";
+
+	// Smoke test HISTORY_REQ while LIVE
+	{
+		ByteWriter hreq;
+		hreq.WriteU64(2);
+		hreq.WriteU32(50);
+		hreq.WriteI64(0);
+		hreq.WriteU32(50);
+		hreq.WriteI64(0);
+		hreq.WriteU32(50);
+		hreq.WriteI64(0);
+		hreq.WriteU32(50);
+		hreq.WriteI64(0);
+		hreq.WriteU32(50);
+		hreq.PrependFrameHeader(FrameType::HISTORY_REQ);
+		if (!SendAll(fd, hreq.TakeData())) { close(fd); return 1; }
+
+		uint32_t histChunks = 0;
+		while (true)
+		{
+			auto hf = ReadFrame(fd);
+			if (!hf) { close(fd); return 1; }
+			if (hf->frameType == FrameType::HISTORY_RESP)
+			{
+				ByteReader hr(hf->body.data(), hf->body.size());
+				hr.ReadU64();
+				hr.ReadU32();
+				auto isLast = hr.ReadU8();
+				++histChunks;
+				if (!isLast) { close(fd); return 1; }
+				if (*isLast != 0)
+				{
+					std::cout << "[PASS] HISTORY_REQ/RESP succeeded (" << histChunks << " chunks)\n";
+					break;
+				}
+			}
+			else if (hf->frameType == FrameType::RPC_ERROR)
+			{
+				std::cerr << "[FAIL] Unexpected RPC_ERROR on HISTORY_REQ\n";
+				close(fd);
+				return 1;
+			}
+		}
+	}
+
 	close(fd);
 
 	// ── Test 7: Disconnect & Reconnect with replay (from_seq = lastSeq) ──
@@ -417,7 +508,14 @@ int main(int argc, char* argv[])
 	ByteReader r2(ack2->body.data(), ack2->body.size());
 	auto rs2 = r2.ReadU64();
 	auto rc2 = r2.ReadU32();
-	std::cout << "[PASS] Replay reconnect ACK: start=" << rs2.value_or(0) << " count=" << rc2.value_or(0) << "\n";
+	auto re2 = r2.ReadU64();
+	if (!rs2 || !rc2 || !re2 || r2.Remaining() != 0)
+	{
+		std::cerr << "[FAIL] Malformed replay ACK\n";
+		close(fdReplay);
+		return 1;
+	}
+	std::cout << "[PASS] Replay reconnect ACK: start=" << *rs2 << " count=" << *rc2 << " end=" << *re2 << "\n";
 
 	for (uint32_t i = 0; i < rc2.value_or(0); ++i)
 	{

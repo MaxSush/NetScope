@@ -16,6 +16,7 @@
 #include <connection/ReplayBuffer.h>
 #include <server/IpcStreamServer.h>
 #include <pipeline/LifecycleContext.h>
+#include <query/ITelemetryQueryProvider.h>
 
 #include <arpa/inet.h>
 #include <sys/socket.h>
@@ -53,6 +54,15 @@ namespace
 		uint64_t uptimeMs = 0;
 		uint64_t currentSeq = 0;
 		uint32_t activeFlowCount = 0;
+		bool isAdmin = false;
+		uint32_t clientUid = 0;
+	};
+
+	struct DecodedAck
+	{
+		uint64_t replayStartSeq = 0;
+		uint32_t replayCount = 0;
+		uint64_t replayEndSeq = 0;
 	};
 
 	struct DecodedFlowDelta
@@ -62,6 +72,8 @@ namespace
 		uint64_t flowId = 0;
 		uint32_t pid = 0;
 		uint64_t processStartTime = 0;
+		bool uidKnown = false;
+		uint32_t uid = 0;
 		flow::IPAddress srcAddr;
 		uint16_t srcPort = 0;
 		flow::IPAddress dstAddr;
@@ -88,8 +100,17 @@ namespace
 		uint64_t endTime = 0;
 		uint32_t parentPid = 0;
 		uint64_t parentStartTime = 0;
+		bool uidKnown = false;
+		uint32_t uid = 0;
 		std::string name;
 		std::string exePath;
+	};
+
+	struct DecodedRpcError
+	{
+		uint64_t requestId = 0;
+		uint8_t errorCode = 0;
+		std::string message;
 	};
 
 	flow::IPAddress MakeIPv4(const char* dotted)
@@ -124,11 +145,20 @@ namespace
 		return ev;
 	}
 
-	processing::FlowCreatedEvent MakeFlowCreated(uint64_t flowId, uint32_t pid, uint16_t srcPort, uint64_t bytes)
+	processing::FlowCreatedEvent MakeFlowCreated(
+		uint64_t flowId,
+		uint32_t pid,
+		uint16_t srcPort,
+		uint64_t bytes,
+		std::optional<uint32_t> uid = std::nullopt,
+		uint64_t processStartTime = 0)
 	{
+		const uint64_t startTime = (processStartTime != 0) ? processStartTime : (1700000000000ULL + pid);
 		NetworkEvent ev = MakePacketEvent(pid, "93.184.216.34", srcPort, 443, bytes);
 		flow::FlowSnapshot snap(ev);
 		snap.flow_id = flowId;
+		snap.process_start_time = startTime;
+		snap.uid = uid;
 		snap.key = flow::FlowKey::Create(snap.source, snap.destination, snap.protocol);
 		snap.firstSeen = System_Clock::now();
 		snap.lastSeen = snap.firstSeen;
@@ -138,18 +168,27 @@ namespace
 
 		process::ProcessInfo proc{};
 		proc.pid = pid;
-		proc.start_time = 1700000000000ULL + pid;
+		proc.start_time = startTime;
+		proc.uid = uid;
 		proc.name = "curl";
 		proc.exe_path = "/usr/bin/curl";
 
 		return processing::FlowCreatedEvent{ std::move(snap), std::move(proc) };
 	}
 
-	processing::FlowUpdatedEvent MakeFlowUpdated(uint64_t flowId, uint32_t pid, uint16_t srcPort, uint64_t totalBytes)
+	processing::FlowUpdatedEvent MakeFlowUpdated(
+		uint64_t flowId,
+		uint32_t pid,
+		uint16_t srcPort,
+		uint64_t totalBytes,
+		uint64_t processStartTime = 0,
+		std::optional<uint32_t> uid = std::nullopt)
 	{
 		NetworkEvent ev = MakePacketEvent(pid, "93.184.216.34", srcPort, 443, totalBytes);
 		flow::FlowSnapshot snap(ev);
 		snap.flow_id = flowId;
+		snap.process_start_time = processStartTime;
+		snap.uid = uid;
 		snap.key = flow::FlowKey::Create(snap.source, snap.destination, snap.protocol);
 		snap.firstSeen = System_Clock::now();
 		snap.lastSeen = snap.firstSeen;
@@ -246,6 +285,32 @@ namespace
 		return w.TakeData();
 	}
 
+	std::vector<uint8_t> BuildSnapshotReq(uint64_t requestId, uint32_t flags = 0)
+	{
+		ByteWriter w;
+		w.WriteU64(requestId);
+		w.WriteU32(flags);
+		w.PrependFrameHeader(FrameType::SNAPSHOT_REQ);
+		return w.TakeData();
+	}
+
+	std::vector<uint8_t> BuildHistoryReq(uint64_t requestId, const query::HistoryQuery& q = {})
+	{
+		ByteWriter w;
+		w.WriteU64(requestId);
+		w.WriteU32(q.closedFlowsLimit);
+		w.WriteI64(q.processHourlySinceMs);
+		w.WriteU32(q.processHourlyLimit);
+		w.WriteI64(q.processDailySinceMs);
+		w.WriteU32(q.processDailyLimit);
+		w.WriteI64(q.interfaceHourlySinceMs);
+		w.WriteU32(q.interfaceHourlyLimit);
+		w.WriteI64(q.interfaceDailySinceMs);
+		w.WriteU32(q.interfaceDailyLimit);
+		w.PrependFrameHeader(FrameType::HISTORY_REQ);
+		return w.TakeData();
+	}
+
 	std::optional<DecodedDaemonHello> DecodeDaemonHello(const DecodedFrame& f)
 	{
 		if (f.frameType != FrameType::DAEMON_HELLO) return std::nullopt;
@@ -258,7 +323,10 @@ namespace
 		auto uptime = r.ReadU64();
 		auto curSeq = r.ReadU64();
 		auto active = r.ReadU32();
-		if (!instanceId || !proto || !schema || !pid || !uptime || !curSeq || !active || r.Remaining() != 0)
+		auto isAdmin = r.ReadU8();
+		auto clientUid = r.ReadU32();
+		if (!instanceId || !proto || !schema || !pid || !uptime || !curSeq || !active ||
+			!isAdmin || !clientUid || r.Remaining() != 0)
 		{
 			return std::nullopt;
 		}
@@ -269,7 +337,23 @@ namespace
 		h.uptimeMs = *uptime;
 		h.currentSeq = *curSeq;
 		h.activeFlowCount = *active;
+		h.isAdmin = (*isAdmin != 0);
+		h.clientUid = *clientUid;
 		return h;
+	}
+
+	std::optional<DecodedAck> DecodeAck(const DecodedFrame& f)
+	{
+		if (f.frameType != FrameType::ACK) return std::nullopt;
+		ByteReader r(f.body.data(), f.body.size());
+		auto startSeq = r.ReadU64();
+		auto count = r.ReadU32();
+		auto endSeq = r.ReadU64();
+		if (!startSeq || !count || !endSeq || r.Remaining() != 0)
+		{
+			return std::nullopt;
+		}
+		return DecodedAck{ *startSeq, *count, *endSeq };
 	}
 
 	std::optional<DecodedFlowDelta> DecodeFlowDelta(const DecodedFrame& f)
@@ -282,6 +366,8 @@ namespace
 		auto flowId = r.ReadU64();
 		auto pid = r.ReadU32();
 		auto startTime = r.ReadU64();
+		auto uidKnown = r.ReadU8();
+		auto uid = r.ReadU32();
 		auto srcAddr = r.ReadIPAddress();
 		auto srcPort = r.ReadU16();
 		auto dstAddr = r.ReadIPAddress();
@@ -298,7 +384,7 @@ namespace
 		auto hostname = r.ReadString();
 		auto ifindex = r.ReadU32();
 
-		if (!seq || !changeType || !flowId || !pid || !startTime ||
+		if (!seq || !changeType || !flowId || !pid || !startTime || !uidKnown || !uid ||
 			!srcAddr || !srcPort || !dstAddr || !dstPort || !proto ||
 			!upBytes || !downBytes || !upPkts || !downPkts ||
 			!firstSeen || !lastSeen || !state || !closeReason ||
@@ -312,6 +398,8 @@ namespace
 		d.flowId = *flowId;
 		d.pid = *pid;
 		d.processStartTime = *startTime;
+		d.uidKnown = (*uidKnown != 0);
+		d.uid = *uid;
 		d.srcAddr = *srcAddr;
 		d.srcPort = *srcPort;
 		d.dstAddr = *dstAddr;
@@ -342,11 +430,13 @@ namespace
 		auto endTime = r.ReadU64();
 		auto parentPid = r.ReadU32();
 		auto parentStart = r.ReadU64();
+		auto uidKnown = r.ReadU8();
+		auto uid = r.ReadU32();
 		auto name = r.ReadString();
 		auto exe = r.ReadString();
 
 		if (!seq || !change || !pid || !startTime || !endTime ||
-			!parentPid || !parentStart || !name || !exe || r.Remaining() != 0)
+			!parentPid || !parentStart || !uidKnown || !uid || !name || !exe || r.Remaining() != 0)
 		{
 			return std::nullopt;
 		}
@@ -358,9 +448,293 @@ namespace
 		p.endTime = *endTime;
 		p.parentPid = *parentPid;
 		p.parentStartTime = *parentStart;
+		p.uidKnown = (*uidKnown != 0);
+		p.uid = *uid;
 		p.name = *name;
 		p.exePath = *exe;
 		return p;
+	}
+
+	std::optional<DecodedRpcError> DecodeRpcError(const DecodedFrame& f)
+	{
+		if (f.frameType != FrameType::RPC_ERROR) return std::nullopt;
+		ByteReader r(f.body.data(), f.body.size());
+		auto reqId = r.ReadU64();
+		auto code = r.ReadU8();
+		auto msg = r.ReadString();
+		if (!reqId || !code || !msg || r.Remaining() != 0)
+		{
+			return std::nullopt;
+		}
+		return DecodedRpcError{ *reqId, *code, *msg };
+	}
+
+	std::optional<query::PersistedFlowRecord> ReadPersistedFlow(ByteReader& r)
+	{
+		auto dbFlowId = r.ReadU64();
+		auto pid = r.ReadU32();
+		auto procStart = r.ReadU64();
+		auto uidKnown = r.ReadU8();
+		auto uid = r.ReadU32();
+		auto proto = r.ReadU8();
+		auto iface = r.ReadString();
+		auto localIp = r.ReadIPAddress();
+		auto localPort = r.ReadU16();
+		auto remoteIp = r.ReadIPAddress();
+		auto remotePort = r.ReadU16();
+		auto hostname = r.ReadString();
+		auto upBytes = r.ReadU64();
+		auto downBytes = r.ReadU64();
+		auto upPkts = r.ReadU64();
+		auto downPkts = r.ReadU64();
+		auto firstSeen = r.ReadU64();
+		auto lastSeen = r.ReadU64();
+		auto state = r.ReadU8();
+		auto closeReason = r.ReadU8();
+		if (!dbFlowId || !pid || !procStart || !uidKnown || !uid || !proto ||
+			!iface || !localIp || !localPort || !remoteIp || !remotePort || !hostname ||
+			!upBytes || !downBytes || !upPkts || !downPkts || !firstSeen || !lastSeen ||
+			!state || !closeReason)
+		{
+			return std::nullopt;
+		}
+
+		query::PersistedFlowRecord rec{};
+		rec.dbFlowId = static_cast<int64_t>(*dbFlowId);
+		rec.pid = *pid;
+		rec.processStartTime = *procStart;
+		rec.uid = (*uidKnown != 0) ? std::optional<uint32_t>{ *uid } : std::nullopt;
+		rec.protocol = static_cast<flow::Protocol>(*proto);
+		rec.interfaceName = *iface;
+		rec.local = flow::Endpoint{ *localIp, *localPort };
+		rec.remote = flow::Endpoint{ *remoteIp, *remotePort };
+		rec.remoteHostname = *hostname;
+		rec.uploadBytes = *upBytes;
+		rec.downloadBytes = *downBytes;
+		rec.uploadPackets = *upPkts;
+		rec.downloadPackets = *downPkts;
+		rec.firstSeenMs = *firstSeen;
+		rec.lastSeenMs = *lastSeen;
+		rec.state = static_cast<flow::FlowState>(*state);
+		rec.closeReason = static_cast<CloseReason>(*closeReason);
+		return rec;
+	}
+
+	struct DecodedSnapshotResult
+	{
+		uint64_t requestId = 0;
+		bool isAdmin = false;
+		uint32_t clientUid = 0;
+		query::SnapshotData data;
+		uint32_t chunkCount = 0;
+	};
+
+	std::optional<DecodedSnapshotResult> ReadSnapshotResponse(int fd)
+	{
+		DecodedSnapshotResult out{};
+		uint32_t expectedIndex = 0;
+		while (true)
+		{
+			auto f = ReadFrame(fd);
+			if (!f || f->frameType != FrameType::SNAPSHOT_RESP)
+			{
+				return std::nullopt;
+			}
+			ByteReader r(f->body.data(), f->body.size());
+			auto reqId = r.ReadU64();
+			auto chunkIdx = r.ReadU32();
+			auto isLast = r.ReadU8();
+			auto instId = r.ReadU64();
+			auto watermark = r.ReadU64();
+			auto daemonPid = r.ReadU32();
+			auto startedAt = r.ReadU64();
+			auto isAdmin = r.ReadU8();
+			auto clientUid = r.ReadU32();
+			auto procCount = r.ReadU16();
+			if (!reqId || !chunkIdx || !isLast || !instId || !watermark || !daemonPid ||
+				!startedAt || !isAdmin || !clientUid || !procCount)
+			{
+				return std::nullopt;
+			}
+			if (*chunkIdx != expectedIndex)
+			{
+				return std::nullopt;
+			}
+			if (expectedIndex == 0)
+			{
+				out.requestId = *reqId;
+				out.isAdmin = (*isAdmin != 0);
+				out.clientUid = *clientUid;
+				out.data.instanceId = *instId;
+				out.data.committedWatermark = *watermark;
+				out.data.daemonPid = *daemonPid;
+				out.data.startedAtMs = *startedAt;
+			}
+			for (uint16_t i = 0; i < *procCount; ++i)
+			{
+				auto pid = r.ReadU32();
+				auto startTime = r.ReadU64();
+				auto endTime = r.ReadU64();
+				auto parentPid = r.ReadU32();
+				auto parentStart = r.ReadU64();
+				auto uidKnown = r.ReadU8();
+				auto uid = r.ReadU32();
+				auto name = r.ReadString();
+				auto exe = r.ReadString();
+				if (!pid || !startTime || !endTime || !parentPid || !parentStart ||
+					!uidKnown || !uid || !name || !exe)
+				{
+					return std::nullopt;
+				}
+				process::ProcessInfo p{};
+				p.pid = *pid;
+				p.start_time = *startTime;
+				p.end_time = (*endTime == 0) ? std::nullopt : std::optional<uint64_t>{ *endTime };
+				p.parent_pid = *parentPid;
+				p.parent_start_time = *parentStart;
+				p.uid = (*uidKnown != 0) ? std::optional<uint32_t>{ *uid } : std::nullopt;
+				p.name = *name;
+				p.exe_path = *exe;
+				out.data.processes.push_back(std::move(p));
+			}
+			auto flowCount = r.ReadU16();
+			if (!flowCount)
+			{
+				return std::nullopt;
+			}
+			for (uint16_t i = 0; i < *flowCount; ++i)
+			{
+				auto rec = ReadPersistedFlow(r);
+				if (!rec) return std::nullopt;
+				out.data.activeFlows.push_back(std::move(*rec));
+			}
+			if (r.Remaining() != 0) return std::nullopt;
+			++expectedIndex;
+			++out.chunkCount;
+			if (*isLast != 0)
+			{
+				return out;
+			}
+		}
+	}
+
+	struct DecodedHistoryResult
+	{
+		uint64_t requestId = 0;
+		bool isAdmin = false;
+		query::HistoryData data;
+		uint32_t chunkCount = 0;
+	};
+
+	std::optional<DecodedHistoryResult> ReadHistoryResponse(int fd)
+	{
+		DecodedHistoryResult out{};
+		uint32_t expectedIndex = 0;
+		while (true)
+		{
+			auto f = ReadFrame(fd);
+			if (!f) return std::nullopt;
+			if (f->frameType == FrameType::HEARTBEAT) continue;
+			if (f->frameType != FrameType::HISTORY_RESP) return std::nullopt;
+			ByteReader r(f->body.data(), f->body.size());
+			auto reqId = r.ReadU64();
+			auto chunkIdx = r.ReadU32();
+			auto isLast = r.ReadU8();
+			auto isAdmin = r.ReadU8();
+			auto restricted = r.ReadU8();
+			if (!reqId || !chunkIdx || !isLast || !isAdmin || !restricted || *chunkIdx != expectedIndex)
+			{
+				return std::nullopt;
+			}
+			if (expectedIndex == 0)
+			{
+				out.requestId = *reqId;
+				out.isAdmin = (*isAdmin != 0);
+				out.data.interfaceRollupsRestricted = (*restricted != 0);
+			}
+			auto closedCount = r.ReadU16();
+			if (!closedCount) return std::nullopt;
+			for (uint16_t i = 0; i < *closedCount; ++i)
+			{
+				auto rec = ReadPersistedFlow(r);
+				if (!rec) return std::nullopt;
+				out.data.closedFlows.push_back(std::move(*rec));
+			}
+			auto readProcSection = [&](std::vector<query::ProcessBandwidthRecord>& dest) -> bool
+				{
+					auto cnt = r.ReadU16();
+					if (!cnt) return false;
+					for (uint16_t i = 0; i < *cnt; ++i)
+					{
+						auto dbProcId = r.ReadI64();
+						auto hasKey = r.ReadU8();
+						auto pid = r.ReadU32();
+						auto procStart = r.ReadU64();
+						auto uidKnown = r.ReadU8();
+						auto uid = r.ReadU32();
+						auto procName = r.ReadString();
+						auto bucketMs = r.ReadI64();
+						auto up = r.ReadU64();
+						auto down = r.ReadU64();
+						auto flows = r.ReadU64();
+						if (!dbProcId || !hasKey || !pid || !procStart || !uidKnown || !uid ||
+							!procName || !bucketMs || !up || !down || !flows)
+						{
+							return false;
+						}
+						query::ProcessBandwidthRecord rec{};
+						rec.dbProcessId = *dbProcId;
+						if (*hasKey != 0)
+						{
+							rec.pid = *pid;
+							rec.processStartTime = *procStart;
+						}
+						rec.uid = (*uidKnown != 0) ? std::optional<uint32_t>{ *uid } : std::nullopt;
+						if (!procName->empty())
+						{
+							rec.processName = *procName;
+						}
+						rec.bucketTimestampMs = *bucketMs;
+						rec.uploadBytes = *up;
+						rec.downloadBytes = *down;
+						rec.flowCount = *flows;
+						dest.push_back(std::move(rec));
+					}
+					return true;
+				};
+			if (!readProcSection(out.data.processHourly) || !readProcSection(out.data.processDaily))
+			{
+				return std::nullopt;
+			}
+			auto readIfaceSection = [&](std::vector<query::InterfaceBandwidthRecord>& dest) -> bool
+				{
+					auto cnt = r.ReadU16();
+					if (!cnt) return false;
+					for (uint16_t i = 0; i < *cnt; ++i)
+					{
+						auto name = r.ReadString();
+						auto bucketMs = r.ReadI64();
+						auto txB = r.ReadU64();
+						auto rxB = r.ReadU64();
+						auto txP = r.ReadU64();
+						auto rxP = r.ReadU64();
+						if (!name || !bucketMs || !txB || !rxB || !txP || !rxP) return false;
+						dest.push_back(query::InterfaceBandwidthRecord{ *name, *bucketMs, *txB, *rxB, *txP, *rxP });
+					}
+					return true;
+				};
+			if (!readIfaceSection(out.data.interfaceHourly) || !readIfaceSection(out.data.interfaceDaily) ||
+				r.Remaining() != 0)
+			{
+				return std::nullopt;
+			}
+			++expectedIndex;
+			++out.chunkCount;
+			if (*isLast != 0)
+			{
+				return out;
+			}
+		}
 	}
 
 	int ConnectToSocketWithRetry(const std::string& path, int timeoutMs = 2000)
@@ -470,7 +844,7 @@ TEST(ReplayBufferTest, DualBoundValidationAndContiguity)
 
 	for (uint64_t s = 1; s <= 4; ++s)
 	{
-		buf.Push(SerializedFrame{ s, { 1, 2, 3, 4 } });
+		buf.Push(SerializedFrame{ s, std::nullopt, { 1, 2, 3, 4 }, {} });
 	}
 
 	EXPECT_EQ(buf.OldestSeq(), 1u);
@@ -494,8 +868,8 @@ TEST(ReplayBufferTest, DualBoundValidationAndContiguity)
 	}
 
 	// Evict 1 and 2 via maxEntries=4
-	buf.Push(SerializedFrame{ 5, { 1, 2, 3, 4 } });
-	buf.Push(SerializedFrame{ 6, { 1, 2, 3, 4 } });
+	buf.Push(SerializedFrame{ 5, std::nullopt, { 1, 2, 3, 4 }, {} });
+	buf.Push(SerializedFrame{ 6, std::nullopt, { 1, 2, 3, 4 }, {} });
 	EXPECT_EQ(buf.OldestSeq(), 3u);
 
 	// Stale from_seq = 1 needs seq 2 (< OldestSeq 3) -> TOO_OLD
@@ -510,7 +884,7 @@ TEST(ReplayBufferTest, DualBoundValidationAndContiguity)
 	EXPECT_EQ(boundary.frames.front()->seq, 3u);
 
 	// Pushing non-contiguous seq (gap at 7) invalidates pre-gap frames
-	buf.Push(SerializedFrame{ 8, { 1, 2, 3, 4 } });
+	buf.Push(SerializedFrame{ 8, std::nullopt, { 1, 2, 3, 4 }, {} });
 	EXPECT_FALSE(buf.HasGap());
 	EXPECT_EQ(buf.OldestSeq(), 8u);
 	EXPECT_EQ(buf.ValidateAndReplay(6, 8).status, ReplayStatus::TOO_OLD);
@@ -681,11 +1055,45 @@ protected:
 		std::filesystem::remove(m_sockPath);
 	}
 
-	void StartServer(size_t queueCapacity = 32768, uint64_t instanceId = 0xCAFEBABE12345678ULL)
+	void StartServer(
+		size_t queueCapacity = 32768,
+		uint64_t instanceId = 0xCAFEBABE12345678ULL,
+		query::ITelemetryQueryProvider* queryProvider = nullptr,
+		LiveFlowsSnapshotFn liveFlowsFn = {},
+		PeerCredResolverFn peerCredFn = [](int) -> std::optional<PeerCredentials>
+		{
+			return PeerCredentials{ 0, 1234, true };
+		})
 	{
 		m_instanceId = instanceId;
 		m_server = std::make_unique<IpcStreamServer>(
-			m_dnsCache, m_sockPath, m_instanceId, static_cast<uint32_t>(getpid()), queueCapacity);
+			m_dnsCache,
+			m_sockPath,
+			m_instanceId,
+			static_cast<uint32_t>(getpid()),
+			queueCapacity,
+			queryProvider,
+			std::move(liveFlowsFn),
+			std::move(peerCredFn));
+		m_server->SetActiveFlowCount(7);
+		m_serverThread = std::thread([this]() { m_server->Run(); });
+	}
+
+	void StartServerRealPeerCred(
+		size_t queueCapacity = 32768,
+		query::ITelemetryQueryProvider* queryProvider = nullptr,
+		LiveFlowsSnapshotFn liveFlowsFn = {})
+	{
+		m_instanceId = 0xCAFEBABE12345678ULL;
+		m_server = std::make_unique<IpcStreamServer>(
+			m_dnsCache,
+			m_sockPath,
+			m_instanceId,
+			static_cast<uint32_t>(getpid()),
+			queueCapacity,
+			queryProvider,
+			std::move(liveFlowsFn),
+			PeerCredResolverFn{});
 		m_server->SetActiveFlowCount(7);
 		m_serverThread = std::thread([this]() { m_server->Run(); });
 	}
@@ -716,6 +1124,8 @@ TEST_F(IpcStreamServerTest, HandshakeFlowDeltaProcessEventAndHeartbeat)
 	EXPECT_EQ(hello->schemaVersion, IPC_SCHEMA_VERSION);
 	EXPECT_EQ(hello->daemonPid, static_cast<uint32_t>(getpid()));
 	EXPECT_EQ(hello->activeFlowCount, 7u);
+	EXPECT_TRUE(hello->isAdmin);
+	EXPECT_EQ(hello->clientUid, 0u);
 
 	// 3. Send CLIENT_HELLO(from_seq = 0)
 	ASSERT_TRUE(SendAll(fd, BuildClientHello(PROTOCOL_VERSION, 0)));
@@ -723,11 +1133,11 @@ TEST_F(IpcStreamServerTest, HandshakeFlowDeltaProcessEventAndHeartbeat)
 	// 4. Receive ACK
 	auto ackFrame = ReadFrame(fd);
 	ASSERT_TRUE(ackFrame.has_value());
-	EXPECT_EQ(ackFrame->frameType, FrameType::ACK);
-	ByteReader ackReader(ackFrame->body.data(), ackFrame->body.size());
-	EXPECT_EQ(ackReader.ReadU64(), 0u);
-	EXPECT_EQ(ackReader.ReadU32(), 0u);
-	EXPECT_EQ(ackReader.Remaining(), 0u);
+	auto ack = DecodeAck(*ackFrame);
+	ASSERT_TRUE(ack.has_value());
+	EXPECT_EQ(ack->replayStartSeq, 0u);
+	EXPECT_EQ(ack->replayCount, 0u);
+	EXPECT_EQ(ack->replayEndSeq, 0u);
 
 	// Publish seq 1 (FlowCreated), seq 2 (FlowUpdated), seq 3 (ProcessClosed)
 	m_server->OnOrderedEvent(processing::SequencedEvent{ 1, MakeFlowCreated(10, 1234, 50001, 256) });
@@ -754,11 +1164,13 @@ TEST_F(IpcStreamServerTest, HandshakeFlowDeltaProcessEventAndHeartbeat)
 	EXPECT_EQ(d1->changeType, FlowChangeType::CREATED);
 	EXPECT_EQ(d1->flowId, 10u);
 	EXPECT_EQ(d1->pid, 1234u);
+	EXPECT_EQ(d1->processStartTime, 1700000001234ULL);
+	EXPECT_FALSE(d1->uidKnown);
 	EXPECT_EQ(d1->dstAddr.ToString(), "93.184.216.34");
 	EXPECT_EQ(d1->hostname, "example.com");
 	EXPECT_EQ(d1->uploadBytes, 256u);
 
-	// Read seq 2 (FLOW_DELTA UPDATED)
+	// Read seq 2 (FLOW_DELTA UPDATED) -- processStartTime is carried over from tracked state!
 	auto f2 = ReadFrame(fd);
 	ASSERT_TRUE(f2.has_value());
 	auto d2 = DecodeFlowDelta(*f2);
@@ -767,6 +1179,7 @@ TEST_F(IpcStreamServerTest, HandshakeFlowDeltaProcessEventAndHeartbeat)
 	EXPECT_GT(d2->seq, prevSeq);
 	prevSeq = d2->seq;
 	EXPECT_EQ(d2->changeType, FlowChangeType::UPDATED);
+	EXPECT_EQ(d2->processStartTime, 1700000001234ULL);
 	EXPECT_EQ(d2->uploadBytes, 1024u);
 
 	// Read seq 3 (PROCESS_EVENT CLOSED)
@@ -846,10 +1259,11 @@ TEST_F(IpcStreamServerTest, DisconnectReconnectWithReplayAndPreFlushZeroSeq)
 
 	auto ack2 = ReadFrame(fd2);
 	ASSERT_TRUE(ack2.has_value());
-	ASSERT_EQ(ack2->frameType, FrameType::ACK);
-	ByteReader r2(ack2->body.data(), ack2->body.size());
-	EXPECT_EQ(r2.ReadU64(), 4u);
-	EXPECT_EQ(r2.ReadU32(), 4u);
+	auto decAck2 = DecodeAck(*ack2);
+	ASSERT_TRUE(decAck2.has_value());
+	EXPECT_EQ(decAck2->replayStartSeq, 4u);
+	EXPECT_EQ(decAck2->replayCount, 4u);
+	EXPECT_EQ(decAck2->replayEndSeq, 7u);
 
 	// Publish seq 8 concurrently during/after replay handoff
 	m_server->OnOrderedEvent(processing::SequencedEvent{ 8, MakeFlowUpdated(1, 101, 50001, 800) });
@@ -1080,9 +1494,9 @@ TEST_F(IpcStreamServerTest, SlowClientEvictedWithoutDroppingFastClient)
 	reader.join();
 }
 
-TEST(WireProtocolTest, IpcV3ProcessEventRoundTripAndUnchangedFlowDelta)
+TEST(WireProtocolTest, IpcV4ProcessEventAndFlowDeltaRoundTrip)
 {
-	EXPECT_EQ(IPC_SCHEMA_VERSION, 3u);
+	EXPECT_EQ(IPC_SCHEMA_VERSION, 4u);
 
 	hostname::DnsCache dnsCache;
 	IpcMapper mapper(dnsCache);
@@ -1101,8 +1515,8 @@ TEST(WireProtocolTest, IpcV3ProcessEventRoundTripAndUnchangedFlowDelta)
 		return f;
 	};
 
-	// Root process CREATED -> (0, 0) parent and end_time = 0
-	process::ProcessInfo rootProc{ 5000, 100, std::nullopt, "spotify", "/usr/share/spotify/spotify", 0, 0 };
+	// Root process CREATED -> (0, 0) parent, end_time = 0, explicit UID 0
+	process::ProcessInfo rootProc{ 5000, 100, std::nullopt, "spotify", "/usr/share/spotify/spotify", 0, 0, 0u };
 	auto rawRoot = mapper.Serialize(processing::SequencedEvent{ 1, processing::ProcessDiscoveredEvent{ rootProc } });
 	auto decRoot = DecodeProcessEvent(decodeRawFrame(rawRoot));
 	ASSERT_TRUE(decRoot.has_value());
@@ -1113,11 +1527,13 @@ TEST(WireProtocolTest, IpcV3ProcessEventRoundTripAndUnchangedFlowDelta)
 	EXPECT_EQ(decRoot->endTime, 0u);
 	EXPECT_EQ(decRoot->parentPid, 0u);
 	EXPECT_EQ(decRoot->parentStartTime, 0u);
+	EXPECT_TRUE(decRoot->uidKnown);
+	EXPECT_EQ(decRoot->uid, 0u);
 	EXPECT_EQ(decRoot->name, "spotify");
 	EXPECT_EQ(decRoot->exePath, "/usr/share/spotify/spotify");
 
-	// Child process CREATED & CLOSED -> uniform payload preserves non-zero parent identity
-	process::ProcessInfo childProc{ 5120, 300, std::nullopt, "spotify", "/usr/share/spotify/spotify", 5000, 100 };
+	// Child process CREATED & CLOSED -> uniform payload preserves parent identity + UID 1000
+	process::ProcessInfo childProc{ 5120, 300, std::nullopt, "spotify", "/usr/share/spotify/spotify", 5000, 100, 1000u };
 	auto rawChildCreated = mapper.Serialize(processing::SequencedEvent{ 2, processing::ProcessDiscoveredEvent{ childProc } });
 	auto decChildCreated = DecodeProcessEvent(decodeRawFrame(rawChildCreated));
 	ASSERT_TRUE(decChildCreated.has_value());
@@ -1125,6 +1541,17 @@ TEST(WireProtocolTest, IpcV3ProcessEventRoundTripAndUnchangedFlowDelta)
 	EXPECT_EQ(decChildCreated->pid, 5120u);
 	EXPECT_EQ(decChildCreated->parentPid, 5000u);
 	EXPECT_EQ(decChildCreated->parentStartTime, 100u);
+	EXPECT_TRUE(decChildCreated->uidKnown);
+	EXPECT_EQ(decChildCreated->uid, 1000u);
+
+	// Parent redaction option strips parent identity cleanly
+	auto rawRedacted = mapper.SerializeProcessEvent(99, ProcessChangeType::CREATED, childProc, /*redactParent=*/true);
+	auto decRedacted = DecodeProcessEvent(decodeRawFrame(rawRedacted));
+	ASSERT_TRUE(decRedacted.has_value());
+	EXPECT_EQ(decRedacted->parentPid, 0u);
+	EXPECT_EQ(decRedacted->parentStartTime, 0u);
+	EXPECT_TRUE(decRedacted->uidKnown);
+	EXPECT_EQ(decRedacted->uid, 1000u);
 
 	childProc.end_time = 9999;
 	auto rawChildClosed = mapper.Serialize(processing::SequencedEvent{ 3, processing::ProcessClosedEvent{ childProc } });
@@ -1135,12 +1562,15 @@ TEST(WireProtocolTest, IpcV3ProcessEventRoundTripAndUnchangedFlowDelta)
 	EXPECT_EQ(decChildClosed->parentPid, 5000u);
 	EXPECT_EQ(decChildClosed->parentStartTime, 100u);
 
-	// FLOW_DELTA wire layout remains unchanged
-	auto rawFlow = mapper.Serialize(processing::SequencedEvent{ 4, MakeFlowCreated(10, 5120, 50001, 512) });
+	// FLOW_DELTA carries full processStartTime + uidKnown/uid for CREATED and UPDATED
+	auto rawFlow = mapper.Serialize(processing::SequencedEvent{ 4, MakeFlowCreated(10, 5120, 50001, 512, 1000u, 300ULL) });
 	auto decFlow = DecodeFlowDelta(decodeRawFrame(rawFlow));
 	ASSERT_TRUE(decFlow.has_value());
 	EXPECT_EQ(decFlow->seq, 4u);
 	EXPECT_EQ(decFlow->pid, 5120u);
+	EXPECT_EQ(decFlow->processStartTime, 300u);
+	EXPECT_TRUE(decFlow->uidKnown);
+	EXPECT_EQ(decFlow->uid, 1000u);
 }
 
 TEST_F(IpcStreamServerTest, ReplayAndLiveStreamPreserveProcessDiscoveredBeforeFlowOrdering)
@@ -1169,10 +1599,11 @@ TEST_F(IpcStreamServerTest, ReplayAndLiveStreamPreserveProcessDiscoveredBeforeFl
 
 	auto ack1 = ReadFrame(fd1);
 	ASSERT_TRUE(ack1.has_value());
-	ASSERT_EQ(ack1->frameType, FrameType::ACK);
-	ByteReader ar1(ack1->body.data(), ack1->body.size());
-	EXPECT_EQ(ar1.ReadU64(), 1u);
-	EXPECT_EQ(ar1.ReadU32(), 4u);
+	auto decAck1 = DecodeAck(*ack1);
+	ASSERT_TRUE(decAck1.has_value());
+	EXPECT_EQ(decAck1->replayStartSeq, 1u);
+	EXPECT_EQ(decAck1->replayCount, 4u);
+	EXPECT_EQ(decAck1->replayEndSeq, 4u);
 
 	auto nextNonHeartbeat = [&](int sockFd) -> std::optional<DecodedFrame>
 	{
@@ -1243,4 +1674,594 @@ TEST_F(IpcStreamServerTest, ReplayAndLiveStreamPreserveProcessDiscoveredBeforeFl
 	EXPECT_EQ(r5->parentPid, 5050u);
 	EXPECT_EQ(r5->parentStartTime, 200u);
 	close(fd2);
+}
+
+namespace
+{
+	class MockTelemetryQueryProvider final : public query::ITelemetryQueryProvider
+	{
+	public:
+		bool shouldFailSnapshot = false;
+		size_t snapshotProcCount = 2;
+
+		Expected<query::SnapshotData, query::TelemetryQueryError> QuerySnapshot(
+			std::optional<uint32_t> uidFilter) override
+		{
+			if (shouldFailSnapshot)
+			{
+				return query::TelemetryQueryError{ query::TelemetryQueryErrorCode::QUERY_FAILED, "db read failed" };
+			}
+
+			query::SnapshotData snap{};
+			snap.instanceId = 0xCAFEBABE12345678ULL;
+			snap.committedWatermark = 42;
+			snap.daemonPid = 9999;
+			snap.startedAtMs = 1700000000000ULL;
+
+			if (!uidFilter.has_value())
+			{
+				snap.processes.push_back(process::ProcessInfo{ 100, 10, std::nullopt, "systemd", "/sbin/init", 0, 0, 0u });
+				snap.processes.push_back(process::ProcessInfo{ 400, 40, std::nullopt, "mystery", "", 0, 0, std::nullopt });
+			}
+
+			// Child of UID 0: parent redacted for non-admin UID 1000
+			if (!uidFilter.has_value() || *uidFilter == 1000u)
+			{
+				snap.processes.push_back(process::ProcessInfo{
+					200,
+					20,
+					std::nullopt,
+					"firefox",
+					"/usr/bin/firefox",
+					uidFilter.has_value() ? 0u : 100u,
+					uidFilter.has_value() ? 0ULL : 10ULL,
+					1000u
+				});
+				for (size_t i = 0; i < snapshotProcCount; ++i)
+				{
+					snap.processes.push_back(process::ProcessInfo{
+						static_cast<uint32_t>(1000 + i),
+						100 + i,
+						std::nullopt,
+						"worker",
+						"/usr/lib/worker/" + std::string(64, 'x') + "/" + std::to_string(i),
+						200,
+						20,
+						1000u
+					});
+				}
+			}
+
+			if (!uidFilter.has_value() || *uidFilter == 2000u)
+			{
+				snap.processes.push_back(process::ProcessInfo{
+					300, 30, std::nullopt, "wget", "/usr/bin/wget", 0, 0, 2000u });
+			}
+
+			if (!uidFilter.has_value() || *uidFilter == 1000u)
+			{
+				query::PersistedFlowRecord f1{};
+				f1.dbFlowId = 101;
+				f1.pid = 200;
+				f1.processStartTime = 20;
+				f1.uid = 1000u;
+				f1.protocol = flow::Protocol::TCP;
+				f1.interfaceName = "eth0";
+				f1.local = flow::Endpoint{ MakeIPv4("10.0.0.2"), 50100 };
+				f1.remote = flow::Endpoint{ MakeIPv4("1.1.1.1"), 443 };
+				f1.remoteHostname = "one.one.one.one";
+				f1.uploadBytes = 100;
+				f1.downloadBytes = 200;
+				f1.state = flow::FlowState::ACTIVE;
+				snap.activeFlows.push_back(f1);
+			}
+			if (!uidFilter.has_value() || *uidFilter == 2000u)
+			{
+				query::PersistedFlowRecord f2{};
+				f2.dbFlowId = 202;
+				f2.pid = 300;
+				f2.processStartTime = 30;
+				f2.uid = 2000u;
+				f2.protocol = flow::Protocol::UDP;
+				f2.interfaceName = "eth0";
+				f2.local = flow::Endpoint{ MakeIPv4("10.0.0.2"), 50200 };
+				f2.remote = flow::Endpoint{ MakeIPv4("8.8.8.8"), 53 };
+				f2.state = flow::FlowState::ACTIVE;
+				snap.activeFlows.push_back(f2);
+			}
+
+			return snap;
+		}
+
+		Expected<query::HistoryData, query::TelemetryQueryError> QueryHistory(
+			std::optional<uint32_t> uidFilter,
+			const query::HistoryQuery&) override
+		{
+			query::HistoryData hist{};
+			hist.interfaceRollupsRestricted = uidFilter.has_value();
+
+			if (!uidFilter.has_value() || *uidFilter == 1000u)
+			{
+				query::PersistedFlowRecord f1{};
+				f1.dbFlowId = 501;
+				f1.pid = 200;
+				f1.processStartTime = 20;
+				f1.uid = 1000u;
+				f1.protocol = flow::Protocol::TCP;
+				f1.interfaceName = "eth0";
+				f1.local = flow::Endpoint{ MakeIPv4("10.0.0.2"), 41000 };
+				f1.remote = flow::Endpoint{ MakeIPv4("93.184.216.34"), 443 };
+				f1.remoteHostname = "example.com";
+				f1.uploadBytes = 512;
+				f1.downloadBytes = 1024;
+				f1.state = flow::FlowState::CLOSED;
+				f1.closeReason = CloseReason::TCP_FIN;
+				hist.closedFlows.push_back(f1);
+
+				query::ProcessBandwidthRecord p1{};
+				p1.dbProcessId = 11;
+				p1.pid = 200;
+				p1.processStartTime = 20;
+				p1.uid = 1000u;
+				p1.processName = "firefox";
+				p1.bucketTimestampMs = 3600000;
+				p1.uploadBytes = 512;
+				p1.downloadBytes = 1024;
+				p1.flowCount = 1;
+				hist.processHourly.push_back(p1);
+			}
+			if (!uidFilter.has_value() || *uidFilter == 2000u)
+			{
+				query::PersistedFlowRecord f2{};
+				f2.dbFlowId = 502;
+				f2.pid = 300;
+				f2.processStartTime = 30;
+				f2.uid = 2000u;
+				f2.protocol = flow::Protocol::TCP;
+				f2.interfaceName = "eth0";
+				f2.local = flow::Endpoint{ MakeIPv4("10.0.0.2"), 42000 };
+				f2.remote = flow::Endpoint{ MakeIPv4("8.8.4.4"), 443 };
+				f2.state = flow::FlowState::CLOSED;
+				f2.closeReason = CloseReason::TCP_TIMEOUT;
+				hist.closedFlows.push_back(f2);
+			}
+			if (!uidFilter.has_value())
+			{
+				hist.interfaceHourly.push_back(query::InterfaceBandwidthRecord{ "eth0", 3600000, 1000, 2000, 10, 20 });
+				hist.interfaceDaily.push_back(query::InterfaceBandwidthRecord{ "eth0", 0, 1000, 2000, 10, 20 });
+			}
+			return hist;
+		}
+	};
+}
+
+TEST_F(IpcStreamServerTest, SoPeerCredRealSocketMatchesCurrentEuidAndFailsClosed)
+{
+	StartServerRealPeerCred();
+
+	int fd = ConnectToSocketWithRetry(m_sockPath);
+	ASSERT_GE(fd, 0);
+
+	auto helloFrame = ReadFrame(fd);
+	ASSERT_TRUE(helloFrame.has_value());
+	auto hello = DecodeDaemonHello(*helloFrame);
+	ASSERT_TRUE(hello.has_value());
+	const uint32_t expectedUid = static_cast<uint32_t>(::geteuid());
+	EXPECT_EQ(hello->clientUid, expectedUid);
+	EXPECT_EQ(hello->isAdmin, (expectedUid == 0));
+	close(fd);
+
+	// Reconfigure server with PeerCredResolverFn failing -> server must fail closed immediately
+	m_server->Stop();
+	if (m_serverThread.joinable()) m_serverThread.join();
+	std::filesystem::remove(m_sockPath);
+
+	StartServer(32768, 0x1111, nullptr, {}, [](int) -> std::optional<PeerCredentials>
+	{
+		return std::nullopt;
+	});
+
+	int deniedFd = ConnectToSocketWithRetry(m_sockPath);
+	ASSERT_GE(deniedFd, 0);
+	EXPECT_FALSE(ReadFrame(deniedFd).has_value());
+	close(deniedFd);
+}
+
+TEST_F(IpcStreamServerTest, MultiUidLiveAndReplayIsolationAndParentRedaction)
+{
+	std::atomic<int> connIdx{ 0 };
+	auto credResolver = [&](int) -> std::optional<PeerCredentials>
+	{
+		int n = connIdx.fetch_add(1);
+		if (n == 0) return PeerCredentials{ 0, 100, true };          // Admin
+		if (n == 1 || n == 3 || n == 4) return PeerCredentials{ 1000, 200, false }; // UID 1000
+		return PeerCredentials{ 2000, 300, false };                 // UID 2000
+	};
+
+	StartServer(32768, 0xCAFEBABE12345678ULL, nullptr, {}, credResolver);
+
+	auto nextNonHeartbeat = [](int sockFd) -> std::optional<DecodedFrame>
+	{
+		while (true)
+		{
+			auto frame = ReadFrame(sockFd);
+			if (!frame || frame->frameType != FrameType::HEARTBEAT)
+			{
+				return frame;
+			}
+		}
+	};
+
+	int fdAdmin = ConnectToSocketWithRetry(m_sockPath);
+	int fd1000 = ConnectToSocketWithRetry(m_sockPath);
+	int fd2000 = ConnectToSocketWithRetry(m_sockPath);
+	ASSERT_GE(fdAdmin, 0);
+	ASSERT_GE(fd1000, 0);
+	ASSERT_GE(fd2000, 0);
+
+	auto hAdmin = DecodeDaemonHello(*ReadFrame(fdAdmin));
+	auto h1000 = DecodeDaemonHello(*ReadFrame(fd1000));
+	auto h2000 = DecodeDaemonHello(*ReadFrame(fd2000));
+	ASSERT_TRUE(hAdmin && h1000 && h2000);
+	EXPECT_TRUE(hAdmin->isAdmin);
+	EXPECT_FALSE(h1000->isAdmin);
+	EXPECT_EQ(h1000->clientUid, 1000u);
+	EXPECT_EQ(h1000->activeFlowCount, 0u);
+	EXPECT_FALSE(h2000->isAdmin);
+	EXPECT_EQ(h2000->clientUid, 2000u);
+	EXPECT_EQ(h2000->activeFlowCount, 0u);
+
+	ASSERT_TRUE(SendAll(fdAdmin, BuildClientHello(PROTOCOL_VERSION, 0)));
+	ASSERT_TRUE(SendAll(fd1000, BuildClientHello(PROTOCOL_VERSION, 0)));
+	ASSERT_TRUE(SendAll(fd2000, BuildClientHello(PROTOCOL_VERSION, 0)));
+	ASSERT_TRUE(DecodeAck(*ReadFrame(fdAdmin)).has_value());
+	ASSERT_TRUE(DecodeAck(*ReadFrame(fd1000)).has_value());
+	ASSERT_TRUE(DecodeAck(*ReadFrame(fd2000)).has_value());
+
+	process::ProcessInfo pRoot{ 100, 10, std::nullopt, "systemd", "/sbin/init", 0, 0, 0u };
+	process::ProcessInfo p1000Child{ 200, 20, std::nullopt, "bash", "/bin/bash", 100, 10, 1000u };
+	process::ProcessInfo p1000Grand{ 201, 21, std::nullopt, "curl", "/usr/bin/curl", 200, 20, 1000u };
+	process::ProcessInfo p2000{ 300, 30, std::nullopt, "wget", "/usr/bin/wget", 0, 0, 2000u };
+	process::ProcessInfo pUnknown{ 400, 40, std::nullopt, "gone", "", 0, 0, std::nullopt };
+
+	m_server->OnOrderedEvent(processing::SequencedEvent{ 1, processing::ProcessDiscoveredEvent{ pRoot } });
+	m_server->OnOrderedEvent(processing::SequencedEvent{ 2, processing::ProcessDiscoveredEvent{ p1000Child } });
+	m_server->OnOrderedEvent(processing::SequencedEvent{ 3, processing::ProcessDiscoveredEvent{ p1000Grand } });
+	m_server->OnOrderedEvent(processing::SequencedEvent{ 4, processing::ProcessDiscoveredEvent{ p2000 } });
+	m_server->OnOrderedEvent(processing::SequencedEvent{ 5, processing::ProcessDiscoveredEvent{ pUnknown } });
+	m_server->OnOrderedEvent(processing::SequencedEvent{ 6, MakeFlowCreated(10, 201, 50001, 256, 1000u, 21ULL) });
+	// FlowUpdated with start_time=0 & uid=nullopt must still carry resolved (21, 1000) to UID 1000 only
+	m_server->OnOrderedEvent(processing::SequencedEvent{ 7, MakeFlowUpdated(10, 201, 50001, 512) });
+	m_server->OnOrderedEvent(processing::SequencedEvent{ 8, MakeFlowCreated(20, 300, 50002, 128, 2000u, 30ULL) });
+	// Unknown UID flow only visible to admin
+	m_server->OnOrderedEvent(processing::SequencedEvent{ 9, MakeFlowCreated(30, 400, 50003, 64, std::nullopt, 40ULL) });
+
+	// Admin receives all 9 events and preserves real cross-UID parent (100, 10) on seq 2
+	std::vector<uint64_t> adminSeqs;
+	for (int i = 0; i < 9; ++i)
+	{
+		auto f = nextNonHeartbeat(fdAdmin);
+		ASSERT_TRUE(f.has_value());
+		if (f->frameType == FrameType::PROCESS_EVENT)
+		{
+			auto p = DecodeProcessEvent(*f);
+			ASSERT_TRUE(p.has_value());
+			adminSeqs.push_back(p->seq);
+			if (p->seq == 2)
+			{
+				EXPECT_EQ(p->parentPid, 100u);
+				EXPECT_EQ(p->parentStartTime, 10u);
+			}
+		}
+		else
+		{
+			auto d = DecodeFlowDelta(*f);
+			ASSERT_TRUE(d.has_value());
+			adminSeqs.push_back(d->seq);
+		}
+	}
+	EXPECT_EQ(adminSeqs, (std::vector<uint64_t>{ 1, 2, 3, 4, 5, 6, 7, 8, 9 }));
+
+	// UID 1000 receives ONLY seq 2 (parent redacted), 3 (parent preserved), 6, 7
+	{
+		auto s2 = DecodeProcessEvent(*nextNonHeartbeat(fd1000));
+		auto s3 = DecodeProcessEvent(*nextNonHeartbeat(fd1000));
+		auto s6 = DecodeFlowDelta(*nextNonHeartbeat(fd1000));
+		auto s7 = DecodeFlowDelta(*nextNonHeartbeat(fd1000));
+		ASSERT_TRUE(s2 && s3 && s6 && s7);
+		EXPECT_EQ(s2->seq, 2u);
+		EXPECT_EQ(s2->parentPid, 0u);
+		EXPECT_EQ(s2->parentStartTime, 0u);
+		EXPECT_EQ(s3->seq, 3u);
+		EXPECT_EQ(s3->parentPid, 200u);
+		EXPECT_EQ(s3->parentStartTime, 20u);
+		EXPECT_EQ(s6->seq, 6u);
+		EXPECT_EQ(s6->uid, 1000u);
+		EXPECT_EQ(s7->seq, 7u);
+		EXPECT_TRUE(s7->uidKnown);
+		EXPECT_EQ(s7->uid, 1000u);
+		EXPECT_EQ(s7->processStartTime, 21u);
+	}
+
+	// UID 2000 receives ONLY seq 4 and 8
+	{
+		auto s4 = DecodeProcessEvent(*nextNonHeartbeat(fd2000));
+		auto s8 = DecodeFlowDelta(*nextNonHeartbeat(fd2000));
+		ASSERT_TRUE(s4 && s8);
+		EXPECT_EQ(s4->seq, 4u);
+		EXPECT_EQ(s8->seq, 8u);
+	}
+
+	close(fdAdmin);
+	close(fd1000);
+	close(fd2000);
+	std::this_thread::sleep_for(Milliseconds(80));
+
+	// Verify replay watermark ACK when trailing events (8, 9) are invisible to UID 1000:
+	// connIdx 3 -> UID 1000, from_seq = 0 -> sees seq 2, 3, 6, 7 (4 events), ACK.replayEndSeq == 9!
+	int fd1000Filtered = ConnectToSocketWithRetry(m_sockPath);
+	ASSERT_GE(fd1000Filtered, 0);
+	auto h1000Re = DecodeDaemonHello(*ReadFrame(fd1000Filtered));
+	ASSERT_TRUE(h1000Re.has_value());
+	EXPECT_EQ(h1000Re->activeFlowCount, 1u); // Only UID 1000's 1 active flow, NOT global 3!
+	ASSERT_TRUE(SendAll(fd1000Filtered, BuildClientHello(PROTOCOL_VERSION, 0)));
+	auto ack1000Re = DecodeAck(*ReadFrame(fd1000Filtered));
+	ASSERT_TRUE(ack1000Re.has_value());
+	EXPECT_EQ(ack1000Re->replayStartSeq, 2u);
+	EXPECT_EQ(ack1000Re->replayCount, 4u);
+	EXPECT_EQ(ack1000Re->replayEndSeq, 9u);
+	close(fd1000Filtered);
+
+	// Add seq 10 for UID 2000; connIdx 4 -> UID 1000 from_seq=9
+	// All replay events in window (seq 10) are filtered out -> ACK(0, 0, 10)
+	m_server->OnOrderedEvent(processing::SequencedEvent{ 10, MakeFlowUpdated(20, 300, 50002, 256) });
+	std::this_thread::sleep_for(Milliseconds(80));
+
+	int fdAllFiltered = ConnectToSocketWithRetry(m_sockPath);
+	ASSERT_GE(fdAllFiltered, 0);
+	ASSERT_TRUE(DecodeDaemonHello(*ReadFrame(fdAllFiltered)).has_value());
+	ASSERT_TRUE(SendAll(fdAllFiltered, BuildClientHello(PROTOCOL_VERSION, 9)));
+	auto ackEmpty = DecodeAck(*ReadFrame(fdAllFiltered));
+	ASSERT_TRUE(ackEmpty.has_value());
+	EXPECT_EQ(ackEmpty->replayStartSeq, 0u);
+	EXPECT_EQ(ackEmpty->replayCount, 0u);
+	EXPECT_EQ(ackEmpty->replayEndSeq, 10u);
+	close(fdAllFiltered);
+}
+
+TEST_F(IpcStreamServerTest, OverflowRebuildsFlowOwnershipFromSnapshotAndFailsClosedOnUnknown)
+{
+	std::vector<flow::FlowSnapshot> liveSnapshot;
+	{
+		flow::FlowSnapshot s500(MakePacketEvent(200, "1.1.1.1", 50001, 443, 100));
+		s500.flow_id = 500;
+		s500.process_start_time = 2000;
+		s500.uid = 1000u;
+		s500.state = flow::FlowState::ACTIVE;
+		liveSnapshot.push_back(s500);
+
+		flow::FlowSnapshot s600(MakePacketEvent(300, "8.8.8.8", 50002, 53, 200));
+		s600.flow_id = 600;
+		s600.process_start_time = 3000;
+		s600.uid = 2000u;
+		s600.state = flow::FlowState::ACTIVE;
+		liveSnapshot.push_back(s600);
+	}
+
+	std::atomic<int> connIdx{ 0 };
+	auto credResolver = [&](int) -> std::optional<PeerCredentials>
+	{
+		int n = connIdx.fetch_add(1);
+		if (n == 0 || n == 3) return PeerCredentials{ 0, 10, true };
+		if (n == 1) return PeerCredentials{ 1000, 20, false };
+		return PeerCredentials{ 2000, 30, false };
+	};
+
+	StartServer(
+		/*queueCapacity=*/4,
+		0xBEEF,
+		nullptr,
+		[&]() { return liveSnapshot; },
+		credResolver);
+
+	// Connect an initial client (connIdx 0) and trigger queue overflow
+	int fdOverflow = ConnectToSocketWithRetry(m_sockPath);
+	ASSERT_GE(fdOverflow, 0);
+	ASSERT_TRUE(DecodeDaemonHello(*ReadFrame(fdOverflow)).has_value());
+	ASSERT_TRUE(SendAll(fdOverflow, BuildClientHello(PROTOCOL_VERSION, 0)));
+	ASSERT_TRUE(DecodeAck(*ReadFrame(fdOverflow)).has_value());
+
+	std::this_thread::sleep_for(Milliseconds(20));
+	for (uint64_t s = 1; s <= 128; ++s)
+	{
+		m_server->OnOrderedEvent(processing::SequencedEvent{ s, MakeFlowUpdated(999, 101, 50001, s) });
+	}
+	while (ReadFrame(fdOverflow).has_value()) {}
+	close(fdOverflow);
+	std::this_thread::sleep_for(Milliseconds(80));
+
+	// Reconnect UID 1000 (connIdx 1), UID 2000 (connIdx 2), and Admin (connIdx 3)
+	int fd1000 = ConnectToSocketWithRetry(m_sockPath);
+	int fd2000 = ConnectToSocketWithRetry(m_sockPath);
+	int fdAdmin = ConnectToSocketWithRetry(m_sockPath);
+	ASSERT_GE(fd1000, 0);
+	ASSERT_GE(fd2000, 0);
+	ASSERT_GE(fdAdmin, 0);
+
+	auto h1000 = DecodeDaemonHello(*ReadFrame(fd1000));
+	auto h2000 = DecodeDaemonHello(*ReadFrame(fd2000));
+	auto hAdmin = DecodeDaemonHello(*ReadFrame(fdAdmin));
+	ASSERT_TRUE(h1000 && h2000 && hAdmin);
+	EXPECT_EQ(h1000->activeFlowCount, 1u);
+	EXPECT_EQ(h2000->activeFlowCount, 1u);
+
+	ASSERT_TRUE(SendAll(fd1000, BuildClientHello(PROTOCOL_VERSION, h1000->currentSeq)));
+	ASSERT_TRUE(SendAll(fd2000, BuildClientHello(PROTOCOL_VERSION, h2000->currentSeq)));
+	ASSERT_TRUE(SendAll(fdAdmin, BuildClientHello(PROTOCOL_VERSION, hAdmin->currentSeq)));
+	ASSERT_TRUE(DecodeAck(*ReadFrame(fd1000)).has_value());
+	ASSERT_TRUE(DecodeAck(*ReadFrame(fd2000)).has_value());
+	ASSERT_TRUE(DecodeAck(*ReadFrame(fdAdmin)).has_value());
+
+	const uint64_t baseSeq = hAdmin->currentSeq;
+	// FlowUpdated for rebuilt flows 500 (UID 1000), 600 (UID 2000), and unknown flow 700 (fail-closed -> admin only)
+	m_server->OnOrderedEvent(processing::SequencedEvent{ baseSeq + 1, MakeFlowUpdated(600, 300, 50002, 777) });
+	m_server->OnOrderedEvent(processing::SequencedEvent{ baseSeq + 2, MakeFlowUpdated(700, 400, 50003, 888) });
+	m_server->OnOrderedEvent(processing::SequencedEvent{ baseSeq + 3, MakeFlowUpdated(500, 200, 50001, 999) });
+
+	auto readNextFlow = [](int sockFd) -> std::optional<DecodedFlowDelta>
+	{
+		while (auto f = ReadFrame(sockFd))
+		{
+			if (f->frameType == FrameType::HEARTBEAT) continue;
+			return DecodeFlowDelta(*f);
+		}
+		return std::nullopt;
+	};
+
+	auto d1000 = readNextFlow(fd1000);
+	ASSERT_TRUE(d1000.has_value());
+	EXPECT_EQ(d1000->flowId, 500u);
+	EXPECT_EQ(d1000->processStartTime, 2000u);
+	EXPECT_TRUE(d1000->uidKnown);
+	EXPECT_EQ(d1000->uid, 1000u);
+
+	auto d2000 = readNextFlow(fd2000);
+	ASSERT_TRUE(d2000.has_value());
+	EXPECT_EQ(d2000->flowId, 600u);
+	EXPECT_EQ(d2000->processStartTime, 3000u);
+	EXPECT_TRUE(d2000->uidKnown);
+	EXPECT_EQ(d2000->uid, 2000u);
+
+	// Admin gets 600, 700 (uidKnown=false), 500
+	auto a1 = readNextFlow(fdAdmin);
+	auto a2 = readNextFlow(fdAdmin);
+	auto a3 = readNextFlow(fdAdmin);
+	ASSERT_TRUE(a1 && a2 && a3);
+	EXPECT_EQ(a1->flowId, 600u);
+	EXPECT_EQ(a2->flowId, 700u);
+	EXPECT_FALSE(a2->uidKnown);
+	EXPECT_EQ(a3->flowId, 500u);
+
+	close(fd1000);
+	close(fd2000);
+	close(fdAdmin);
+}
+
+TEST_F(IpcStreamServerTest, SnapshotAndHistoryRpcChunkingIsolationAndErrorGuards)
+{
+	MockTelemetryQueryProvider provider;
+	provider.snapshotProcCount = 1200; // ~1200 * ~100 bytes > 32 KiB -> guarantees multi-chunk SNAPSHOT_RESP
+
+	std::atomic<int> connIdx{ 0 };
+	auto credResolver = [&](int) -> std::optional<PeerCredentials>
+	{
+		int n = connIdx.fetch_add(1);
+		if (n == 0) return PeerCredentials{ 1000, 200, false }; // Non-admin UID 1000
+		if (n == 1) return PeerCredentials{ 0, 100, true };     // Admin UID 0
+		return PeerCredentials{ 1000, 201, false };
+	};
+
+	StartServer(32768, 0xCAFEBABE12345678ULL, &provider, {}, credResolver);
+
+	// 1. UID 1000 client: test INVALID_REQUEST flags, multi-chunk SNAPSHOT_RESP, transition to LIVE, HISTORY_REQ, INVALID_STATE
+	{
+		int fd = ConnectToSocketWithRetry(m_sockPath);
+		ASSERT_GE(fd, 0);
+		ASSERT_TRUE(DecodeDaemonHello(*ReadFrame(fd)).has_value());
+
+		// Non-zero flags -> RPC_ERROR(INVALID_REQUEST)
+		ASSERT_TRUE(SendAll(fd, BuildSnapshotReq(1, /*flags=*/1)));
+		auto errFlags = DecodeRpcError(*ReadFrame(fd));
+		ASSERT_TRUE(errFlags.has_value());
+		EXPECT_EQ(errFlags->requestId, 1u);
+		EXPECT_EQ(errFlags->errorCode, RpcErrorCode::INVALID_REQUEST);
+
+		// Valid SNAPSHOT_REQ in AWAITING_HELLO -> multi-chunk SNAPSHOT_RESP scoped to UID 1000
+		ASSERT_TRUE(SendAll(fd, BuildSnapshotReq(2, 0)));
+		auto snap = ReadSnapshotResponse(fd);
+		ASSERT_TRUE(snap.has_value());
+		EXPECT_EQ(snap->requestId, 2u);
+		EXPECT_FALSE(snap->isAdmin);
+		EXPECT_EQ(snap->clientUid, 1000u);
+		EXPECT_GE(snap->chunkCount, 2u);
+		EXPECT_EQ(snap->data.committedWatermark, 42u);
+		EXPECT_EQ(snap->data.processes.size(), 1201u);
+		EXPECT_EQ(snap->data.activeFlows.size(), 1u);
+		EXPECT_EQ(snap->data.activeFlows[0].dbFlowId, 101);
+		// Cross-UID parent on PID 200 must be redacted
+		EXPECT_EQ(snap->data.processes[0].pid, 200u);
+		EXPECT_EQ(snap->data.processes[0].parent_pid, 0u);
+		EXPECT_EQ(snap->data.processes[0].parent_start_time, 0u);
+
+		// Transition to LIVE via CLIENT_HELLO
+		ASSERT_TRUE(SendAll(fd, BuildClientHello(PROTOCOL_VERSION, 0)));
+		ASSERT_TRUE(DecodeAck(*ReadFrame(fd)).has_value());
+
+		// SNAPSHOT_REQ while LIVE -> RPC_ERROR(INVALID_STATE)
+		ASSERT_TRUE(SendAll(fd, BuildSnapshotReq(3, 0)));
+		auto errState = DecodeRpcError(*ReadFrame(fd));
+		ASSERT_TRUE(errState.has_value());
+		EXPECT_EQ(errState->requestId, 3u);
+		EXPECT_EQ(errState->errorCode, RpcErrorCode::INVALID_STATE);
+
+		// HISTORY_REQ while LIVE -> UID-1000 filtered, interfaceRollupsRestricted=true
+		ASSERT_TRUE(SendAll(fd, BuildHistoryReq(4)));
+		auto hist = ReadHistoryResponse(fd);
+		ASSERT_TRUE(hist.has_value());
+		EXPECT_EQ(hist->requestId, 4u);
+		EXPECT_FALSE(hist->isAdmin);
+		EXPECT_TRUE(hist->data.interfaceRollupsRestricted);
+		EXPECT_EQ(hist->data.closedFlows.size(), 1u);
+		EXPECT_EQ(hist->data.closedFlows[0].dbFlowId, 501);
+		EXPECT_EQ(hist->data.processHourly.size(), 1u);
+		EXPECT_TRUE(hist->data.interfaceHourly.empty());
+		EXPECT_TRUE(hist->data.interfaceDaily.empty());
+
+		close(fd);
+	}
+
+	// 2. Admin client sees all UIDs + unknown UID + interface rollups
+	{
+		int fdAdmin = ConnectToSocketWithRetry(m_sockPath);
+		ASSERT_GE(fdAdmin, 0);
+		ASSERT_TRUE(DecodeDaemonHello(*ReadFrame(fdAdmin)).has_value());
+
+		ASSERT_TRUE(SendAll(fdAdmin, BuildHistoryReq(10)));
+		auto hist = ReadHistoryResponse(fdAdmin);
+		ASSERT_TRUE(hist.has_value());
+		EXPECT_EQ(hist->requestId, 10u);
+		EXPECT_TRUE(hist->isAdmin);
+		EXPECT_FALSE(hist->data.interfaceRollupsRestricted);
+		EXPECT_EQ(hist->data.closedFlows.size(), 2u);
+		EXPECT_EQ(hist->data.interfaceHourly.size(), 1u);
+		EXPECT_EQ(hist->data.interfaceDaily.size(), 1u);
+
+		close(fdAdmin);
+	}
+
+	// 2b. Client disconnecting immediately after SNAPSHOT_REQ does not harm server
+	{
+		int fdDrop = ConnectToSocketWithRetry(m_sockPath);
+		ASSERT_GE(fdDrop, 0);
+		ASSERT_TRUE(DecodeDaemonHello(*ReadFrame(fdDrop)).has_value());
+		ASSERT_TRUE(SendAll(fdDrop, BuildSnapshotReq(77, 0)));
+		close(fdDrop);
+		std::this_thread::sleep_for(Milliseconds(50));
+	}
+
+	// 3. Server without query provider returns RPC_ERROR(UNAVAILABLE)
+	m_server->Stop();
+	if (m_serverThread.joinable()) m_serverThread.join();
+	std::filesystem::remove(m_sockPath);
+
+	StartServer(32768, 0x2222, /*queryProvider=*/nullptr);
+	int fdNoProv = ConnectToSocketWithRetry(m_sockPath);
+	ASSERT_GE(fdNoProv, 0);
+	ASSERT_TRUE(DecodeDaemonHello(*ReadFrame(fdNoProv)).has_value());
+	ASSERT_TRUE(SendAll(fdNoProv, BuildSnapshotReq(99, 0)));
+	auto errUnavail = DecodeRpcError(*ReadFrame(fdNoProv));
+	ASSERT_TRUE(errUnavail.has_value());
+	EXPECT_EQ(errUnavail->requestId, 99u);
+	EXPECT_EQ(errUnavail->errorCode, RpcErrorCode::UNAVAILABLE);
+	close(fdNoProv);
 }

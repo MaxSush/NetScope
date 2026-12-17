@@ -6,6 +6,7 @@
 #include <unordered_set>
 
 #include <pipeline/LifecycleContext.h>
+#include <model/ProcessInfo.h>
 #include <model/ProcessResult.h>
 #include "model/Flow.h"
 #include "net/InterfaceResolver.h"
@@ -39,13 +40,21 @@ namespace netscope::flow
 		return nullptr;
 	}
 
-	FlowResult FlowTable::GetOrDefault(const FlowKey& key, const NetworkEvent& event, InterfaceResolver* resolver)
+	FlowResult FlowTable::GetOrDefault(
+		const FlowKey& key,
+		const NetworkEvent& event,
+		InterfaceResolver* resolver,
+		const process::ProcessInfo* processInfo)
 	{
 		std::lock_guard lock(m_mutex);
 
 		auto it = m_flows.find(key);
 		if (it != m_flows.end())
 		{
+			if (processInfo != nullptr && it->second.GetProcessStartTime() == 0)
+			{
+				it->second.SetProcessIdentity(processInfo->start_time, processInfo->uid);
+			}
 			// Flow Already Closed
 			if (it->second.GetState() == FlowState::CLOSED)
 			{
@@ -64,6 +73,10 @@ namespace netscope::flow
 		}
 		auto result = m_flows.emplace(key, Flow(event, key));
 		result.first->second.SetFlowId(m_next_flow_id.fetch_add(1));
+		if (processInfo != nullptr)
+		{
+			result.first->second.SetProcessIdentity(processInfo->start_time, processInfo->uid);
+		}
 		result.first->second.Update(event);
 		ResolveIfIndexIfMissing(result.first->second, event.destinationAddress, resolver);
 		return { result.first->second.GetSnapshot(), FlowChange::CREATED };

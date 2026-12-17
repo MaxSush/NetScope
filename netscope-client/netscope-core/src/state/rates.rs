@@ -171,6 +171,7 @@ mod tests {
         };
         let flow = FlowRecord {
             key,
+            uid: Some(1000),
             db_flow_id: None,
             ipc_flow_id: Some(1),
             hostname: None,

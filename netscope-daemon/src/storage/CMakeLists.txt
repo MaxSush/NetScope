@@ -11,6 +11,7 @@ add_library(NetScopeStorage STATIC
     "repository/AppStateRepository.h" "repository/AppStateRepository.cpp"
     "repository/BandwidthRepository.cpp" "repository/BandwidthRepository.h"
     "repository/InterfaceBandwidthRepository.h" "repository/InterfaceBandwidthRepository.cpp"
+    "query/SQLiteQueryProvider.h" "query/SQLiteQueryProvider.cpp"
 )
 
 target_include_directories(NetScopeStorage

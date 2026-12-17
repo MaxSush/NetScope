@@ -17,8 +17,10 @@ namespace netscope::flow
 			Endpoint source{ event.sourceAddress, event.sourcePort };
 			Endpoint destination{ event.destinationAddress, event.destinationPort };
 			FlowKey key = FlowKey::Create(source, destination, event.protocol);
+			const process::ProcessInfo* procInfo =
+				context.process.has_value() ? &context.process->GetProcess() : nullptr;
 
-			context.flow = m_Table.GetOrDefault(key, event, &m_interfaceResolver);
+			context.flow = m_Table.GetOrDefault(key, event, &m_interfaceResolver, procInfo);
 			break;
 		}
 		[[unlikely]]  case NetworkEventType::CONNECTION_CLOSED:

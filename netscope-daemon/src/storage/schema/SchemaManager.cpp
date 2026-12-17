@@ -80,6 +80,15 @@ namespace netscope::storage
 			}
 		}
 
+		if (currentVersion < 5)
+		{
+			result = MigrateToV5(db);
+			if (!result)
+			{
+				return result;
+			}
+		}
+
 		return DatabaseResult::Ok();
 	}
 
@@ -637,6 +646,73 @@ namespace netscope::storage
 					strftime('%s','now') * 1000);
 		)sql";
 		if (!(res = db.Execute(InsertV4Sql))) return fail(res);
+
+		res = db.Commit();
+		if (!res) return fail(res);
+		return DatabaseResult::Ok();
+	}
+
+	DatabaseResult SchemaManager::MigrateToV5(IDatabase& db)
+	{
+		auto res = db.BeginTransaction();
+		if (!res)
+		{
+			return res;
+		}
+
+		auto fail = [&db](const DatabaseResult& err)
+			{
+				db.Rollback();
+				return err;
+			};
+
+		bool hasUid = false;
+		{
+			std::unique_ptr<Statement> stmt;
+			if (!(res = db.Prepare("PRAGMA table_info(processes);", stmt)))
+			{
+				return fail(res);
+			}
+
+			StepResult step = StepResult::DONE;
+			while ((step = stmt->Execute()) == StepResult::ROW)
+			{
+				if (stmt->GetText(1) == "uid")
+				{
+					hasUid = true;
+				}
+			}
+			stmt.reset();
+
+			if (step == StepResult::ERROR)
+			{
+				return fail(DatabaseResult::Failure(
+					DatabaseStatus::FAILED,
+					DatabaseError::STEP_FAILED,
+					"Failed inspecting processes columns for v5 migration"));
+			}
+		}
+
+		if (!hasUid)
+		{
+			if (!(res = db.Execute("ALTER TABLE processes ADD COLUMN uid INTEGER;")))
+			{
+				return fail(res);
+			}
+		}
+
+		constexpr auto UidIndexSql = R"sql(
+			CREATE INDEX IF NOT EXISTS idx_processes_uid
+				ON processes(uid);
+		)sql";
+		if (!(res = db.Execute(UidIndexSql))) return fail(res);
+
+		constexpr auto InsertV5Sql = R"sql(
+			INSERT OR IGNORE INTO schema_version (version, description, applied_at)
+			VALUES (5, 'Add nullable process owner uid column and idx_processes_uid',
+					strftime('%s','now') * 1000);
+		)sql";
+		if (!(res = db.Execute(InsertV5Sql))) return fail(res);
 
 		res = db.Commit();
 		if (!res) return fail(res);

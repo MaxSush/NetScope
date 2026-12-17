@@ -5,7 +5,7 @@ use serde::Deserialize;
 
 use crate::error::ConfigError;
 
-const SYSTEM_CONFIG_PATH: &str = "/etc/netscope/config.toml";
+const SYSTEM_CONFIG_PATH: &str = "/etc/netscope/netscope-config.toml";
 const SYSTEM_RUNTIME_INFO_PATH: &str = "/run/netscope/runtime.toml";
 
 /// Resolved client paths for connecting to `netscoped`'s SQLite DB and UDS IPC socket.
@@ -43,7 +43,7 @@ struct RawIpcSection {
 impl ClientConfig {
     /// Discovers daemon paths from `netscoped`'s runtime metadata files (`/run/netscope/runtime.toml`,
     /// `$XDG_RUNTIME_DIR/netscope/runtime.toml`, `$XDG_STATE_HOME` / `~/.local/state/netscope/runtime.toml`),
-    /// falling back to `/etc/netscope/config.toml` and `$XDG_CONFIG_HOME` / `~/.config/netscope/config.toml`.
+    /// falling back to `/etc/netscope/netscope-config.toml` and `$XDG_CONFIG_HOME` / `~/.config/netscope/netscope-config.toml`.
     pub fn discover() -> Result<Self, ConfigError> {
         let runtime_owned = default_runtime_info_paths();
         let runtime_refs: Vec<&Path> = runtime_owned.iter().map(PathBuf::as_path).collect();
@@ -279,12 +279,12 @@ fn default_log_file_path_with(
 
 fn user_config_path() -> Option<PathBuf> {
     if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
-        return Some(PathBuf::from(xdg).join("netscope/config.toml"));
+        return Some(PathBuf::from(xdg).join("netscope/netscope-config.toml"));
     }
 
     std::env::var_os("HOME")
         .filter(|h| !h.is_empty())
-        .map(|home| PathBuf::from(home).join(".config/netscope/config.toml"))
+        .map(|home| PathBuf::from(home).join(".config/netscope/netscope-config.toml"))
 }
 
 #[cfg(test)]
@@ -438,5 +438,16 @@ mod tests {
                 PathBuf::from("/home/u/.local/state/netscope/runtime.toml"),
             ]
         );
+    }
+
+    #[test]
+    fn uses_standardized_netscope_config_filename() {
+        assert_eq!(SYSTEM_CONFIG_PATH, "/etc/netscope/netscope-config.toml");
+        if let Some(p) = user_config_path() {
+            assert_eq!(
+                p.file_name().and_then(|s| s.to_str()),
+                Some("netscope-config.toml")
+            );
+        }
     }
 }

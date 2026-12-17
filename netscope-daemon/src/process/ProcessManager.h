@@ -37,6 +37,7 @@ namespace netscope::process
 		std::function<std::optional<ProcessStat>(uint32_t pid)> readStat;
 		std::function<std::optional<std::string>(uint32_t pid)> readComm;
 		std::function<std::string(uint32_t pid)> readExePath;
+		std::function<std::optional<uint32_t>(uint32_t pid)> readUid;
 	};
 
 	enum class ProcessState
@@ -93,6 +94,7 @@ namespace netscope::process
 		static std::optional<ProcessStat> ParseProcessStatLine(const std::string& line, uint64_t bootTimeSeconds, long ticksPerSec);
 		static std::optional<ProcessStat> ReadProcessStat(uint32_t pid);
 		static std::optional<uint64_t> ReadProcessStartTime(uint32_t pid);
+		static std::optional<uint32_t> ReadProcessUid(uint32_t pid);
 		static std::optional<ProcessInfo> ReadProcessInfo(uint32_t pid);
 		void SeedRecoveredProcesses(const std::vector<ProcessInfo>& recovered);
 

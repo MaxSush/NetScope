@@ -29,6 +29,26 @@ namespace netscope::flow
 		return ip;
 	}
 
+	std::optional<IPAddress> IPAddress::FromString(std::string_view str)
+	{
+		if (str.empty() || str.size() >= INET6_ADDRSTRLEN)
+		{
+			return std::nullopt;
+		}
+		std::string buf(str);
+		uint32_t raw4 = 0;
+		if (::inet_pton(AF_INET, buf.c_str(), &raw4) == 1)
+		{
+			return IPv4(raw4);
+		}
+		std::array<uint8_t, 16> raw6{};
+		if (::inet_pton(AF_INET6, buf.c_str(), raw6.data()) == 1)
+		{
+			return IPv6(raw6);
+		}
+		return std::nullopt;
+	}
+
 	bool IPAddress::IsIPv4() const
 	{
 		return m_family == AddressFamily::IPv4;

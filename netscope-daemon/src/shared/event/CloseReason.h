@@ -1,6 +1,8 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
+#include <string_view>
 
 namespace netscope
 {
@@ -50,5 +52,21 @@ namespace netscope
 		default:
 			return "UNKNOWN";
 		}
+	}
+
+	inline std::optional<CloseReason> FromCloseReasonString(std::string_view str)
+	{
+		if (str == "NOT_CLOSED") return CloseReason::NOT_CLOSED;
+		if (str == "TCP_FIN") return CloseReason::TCP_FIN;
+		if (str == "TCP_RESET") return CloseReason::TCP_RESET;
+		if (str == "CONNECTION_REFUSED") return CloseReason::CONNECTION_REFUSED;
+		if (str == "TCP_TIMEOUT") return CloseReason::TCP_TIMEOUT;
+		if (str == "PROCESS_EXITED") return CloseReason::PROCESS_EXITED;
+		if (str == "IDLE_TIMEOUT") return CloseReason::IDLE_TIMEOUT;
+		if (str == "KERNEL_ERROR") return CloseReason::KERNEL_ERROR;
+		if (str == "CAPTURE_STOPPED") return CloseReason::CAPTURE_STOPPED;
+		if (str == "UNKNOWN") return CloseReason::UNKNOWN;
+		if (str == "DAEMON_RESTARTED") return CloseReason::DAEMON_RESTARTED;
+		return std::nullopt;
 	}
 }

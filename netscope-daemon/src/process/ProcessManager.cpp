@@ -10,6 +10,7 @@
 #include <set>
 #include <sstream>
 #include <string_view>
+#include <sys/stat.h>
 #include <system_error>
 #include <unistd.h>
 #include <utility>
@@ -55,6 +56,8 @@ namespace netscope::process
 		: m_tracker(tracker),
 		  m_probe(std::move(probe))
 	{
+		const bool hasCustomProbe = static_cast<bool>(
+			m_probe.readStat || m_probe.readComm || m_probe.readExePath);
 		if (!m_probe.readStat)
 		{
 			m_probe.readStat = &ProcessManager::ReadProcessStat;
@@ -66,6 +69,18 @@ namespace netscope::process
 		if (!m_probe.readExePath)
 		{
 			m_probe.readExePath = &ProcessManager::ReadProcessExePath;
+		}
+		if (!m_probe.readUid)
+		{
+			if (hasCustomProbe)
+			{
+				// Fail closed on fake-proc probes that omit readUid instead of hitting host /proc.
+				m_probe.readUid = [](uint32_t) -> std::optional<uint32_t> { return std::nullopt; };
+			}
+			else
+			{
+				m_probe.readUid = &ProcessManager::ReadProcessUid;
+			}
 		}
 	}
 
@@ -320,6 +335,7 @@ namespace netscope::process
 		leafInfo.exe_path = m_probe.readExePath(pid);
 		leafInfo.parent_pid = 0;
 		leafInfo.parent_start_time = 0;
+		leafInfo.uid = m_probe.readUid(pid);
 
 		if (IsIgnoredProcess(leafInfo))
 		{
@@ -422,6 +438,7 @@ namespace netscope::process
 			parentInfo.exe_path = m_probe.readExePath(curParentPid);
 			parentInfo.parent_pid = 0;
 			parentInfo.parent_start_time = 0;
+			parentInfo.uid = m_probe.readUid(curParentPid);
 
 			if (IsIgnoredProcess(parentInfo) || !SameExecutable(chain.back(), parentInfo))
 			{
@@ -659,6 +676,21 @@ namespace netscope::process
 		return stat->startTime;
 	}
 
+	std::optional<uint32_t> ProcessManager::ReadProcessUid(uint32_t pid)
+	{
+		if (pid == 0)
+		{
+			return std::nullopt;
+		}
+		struct stat st {};
+		const std::string procDir = "/proc/" + std::to_string(pid);
+		if (::stat(procDir.c_str(), &st) != 0)
+		{
+			return std::nullopt;
+		}
+		return static_cast<uint32_t>(st.st_uid);
+	}
+
 	std::optional<std::string> ProcessManager::ReadProcessComm(uint32_t pid)
 	{
 		std::ifstream commFile("/proc/" + std::to_string(pid) + "/comm");
@@ -711,6 +743,7 @@ namespace netscope::process
 		info.start_time = *startTime;
 		info.name = std::move(*comm);
 		info.exe_path = ReadProcessExePath(pid);
+		info.uid = ReadProcessUid(pid);
 
  		return info;
 	}

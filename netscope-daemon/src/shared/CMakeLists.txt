@@ -14,6 +14,7 @@ add_library(NetScopeShared STATIC
     "pipeline/LifecycleContext.h" "pipeline/ProcessingContext.h" 
     "pipeline/ILifecycleProcessor.h" "pipeline/IContextProcessor.h"
     "activity/DomainEvent.h"
+    "query/ITelemetryQueryProvider.h"
 )
 
 target_include_directories(NetScopeShared

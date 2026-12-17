@@ -26,7 +26,15 @@ NetscopeApplication::NetscopeApplication(std::function<void()> onUnhealthy)
 		 m_hostnameLoader(m_dnsCache),
 		 m_database(),
 		 m_persistenceService(m_database, m_dnsCache, m_rdnsResolver, m_onUnhealthy),
-		 m_ipcServer(m_dnsCache, Config::Get().socketPath, m_instanceId, static_cast<uint32_t>(getpid()), Config::Get().ipcQueueCapacity)
+		 m_queryProvider(),
+		 m_ipcServer(
+			 m_dnsCache,
+			 Config::Get().socketPath,
+			 m_instanceId,
+			 static_cast<uint32_t>(getpid()),
+			 Config::Get().ipcQueueCapacity,
+			 &m_queryProvider,
+			 [this]() { return m_flowManager.GetSnapshot(); })
 	{
 		m_pipeline.AddStage(m_processManager);
 		m_pipeline.AddStage(m_flowManager);
@@ -58,14 +66,24 @@ NetscopeApplication::NetscopeApplication(std::function<void()> onUnhealthy)
 			return false;
 		}
 
+		if (auto qRes = m_queryProvider.Open(Config::Get().databasePath); !qRes)
+		{
+			LOG_ERROR("Failed to open read-only IPC query connection '{}': {}",
+				Config::Get().databasePath, qRes.message);
+			m_database.Close();
+			return false;
+		}
+
 		if (!m_capture.Initialize())
 		{
 			LOG_ERROR("Error starting Capture Runtime");
+			m_queryProvider.Close();
 			m_database.Close();
 			return false;
 		}
 
 		m_processManager.SeedRecoveredProcesses(m_survivingProcesses);
+		m_ipcServer.SeedProcessIdentities(m_survivingProcesses);
 
 		m_hostnameAvailable = m_hostnameLoader.Load();
 		if(!m_hostnameAvailable)
@@ -232,12 +250,13 @@ NetscopeApplication::NetscopeApplication(std::function<void()> onUnhealthy)
 
 		m_lifecycleScheduler.Shutdown();
 
-		// Drain IPC queue & notify clients
+		// Drain IPC queue & notify clients, then close read-only query handle before WAL checkpoint
 		m_ipcServer.Stop();
 		if (m_ipcThread.joinable()) 
 		{
 			m_ipcThread.join();
 		}
+		m_queryProvider.Close();
 
 		// Drain persistence with deadline logging — NEVER close DB before join
 		m_persistenceService.Stop();

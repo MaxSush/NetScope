@@ -23,6 +23,15 @@ impl DatabaseReader {
     /// inside a single `BEGIN DEFERRED` read transaction so `committed_watermark`
     /// matches the exact rows returned.
     pub fn load_snapshot(&mut self) -> Result<DatabaseSnapshot, StorageError> {
+        self.load_snapshot_for_uid(None)
+    }
+
+    /// Loads a consistent point-in-time snapshot optionally scoped to a single UID
+    /// (with cross-UID parent references redacted).
+    pub fn load_snapshot_for_uid(
+        &mut self,
+        uid_filter: Option<u32>,
+    ) -> Result<DatabaseSnapshot, StorageError> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Deferred)?;
@@ -46,8 +55,8 @@ impl DatabaseReader {
         let daemon_pid = parse_optional_state::<u32>(&state_map, "daemon_pid")?.unwrap_or(0);
         let started_at_ms = parse_optional_state::<u64>(&state_map, "started_at")?.unwrap_or(0);
 
-        let processes = load_active_processes(&tx)?;
-        let active_flows = load_active_flows(&tx)?;
+        let processes = load_active_processes(&tx, uid_filter)?;
+        let active_flows = load_active_flows(&tx, uid_filter)?;
 
         tx.commit()?;
 
@@ -109,37 +118,94 @@ where
     Ok(Some(parsed))
 }
 
-fn load_active_processes(tx: &rusqlite::Transaction<'_>) -> Result<Vec<ProcessInfo>, StorageError> {
-    const SQL: &str = r#"
-        WITH RECURSIVE active_procs(
-            process_id, pid, start_time, end_time, name, exe_path,
-            parent_pid, parent_start_time, depth
-        ) AS (
-            SELECT
+fn load_active_processes(
+    tx: &rusqlite::Transaction<'_>,
+    uid_filter: Option<u32>,
+) -> Result<Vec<ProcessInfo>, StorageError> {
+    let raw_rows = if let Some(uid) = uid_filter {
+        const SQL_UID: &str = r#"
+            WITH RECURSIVE active_procs(
                 process_id, pid, start_time, end_time, name, exe_path,
-                parent_pid, parent_start_time, 0
-            FROM processes
-            WHERE end_time IS NULL
-               OR process_id IN (SELECT DISTINCT process_id FROM flows WHERE state != 'CLOSED')
-            UNION ALL
-            SELECT
-                p.process_id, p.pid, p.start_time, p.end_time, p.name, p.exe_path,
-                p.parent_pid, p.parent_start_time, a.depth + 1
-            FROM processes p
-            INNER JOIN active_procs a
-               ON p.pid = a.parent_pid AND p.start_time = a.parent_start_time
-            WHERE a.depth < 8
-        )
-        SELECT DISTINCT
-            pid, start_time, end_time, name, exe_path, parent_pid, parent_start_time
-        FROM active_procs
-        ORDER BY start_time ASC, pid ASC;
-    "#;
-
-    let mut stmt = tx.prepare(SQL)?;
-    let raw_rows = stmt
-        .query_map([], RawProcessRow::from_row)?
-        .collect::<Result<Vec<_>, _>>()?;
+                parent_pid, parent_start_time, uid, depth
+            ) AS (
+                SELECT
+                    process_id, pid, start_time, end_time, name, exe_path,
+                    CASE WHEN EXISTS (
+                        SELECT 1 FROM processes par
+                        WHERE par.pid = processes.parent_pid
+                          AND par.start_time = processes.parent_start_time
+                          AND par.uid = ?1
+                    ) THEN parent_pid ELSE NULL END,
+                    CASE WHEN EXISTS (
+                        SELECT 1 FROM processes par
+                        WHERE par.pid = processes.parent_pid
+                          AND par.start_time = processes.parent_start_time
+                          AND par.uid = ?1
+                    ) THEN parent_start_time ELSE NULL END,
+                    uid, 0
+                FROM processes
+                WHERE uid = ?1
+                  AND (end_time IS NULL
+                       OR process_id IN (SELECT DISTINCT process_id FROM flows WHERE state != 'CLOSED'))
+                UNION ALL
+                SELECT
+                    p.process_id, p.pid, p.start_time, p.end_time, p.name, p.exe_path,
+                    CASE WHEN EXISTS (
+                        SELECT 1 FROM processes par
+                        WHERE par.pid = p.parent_pid
+                          AND par.start_time = p.parent_start_time
+                          AND par.uid = ?1
+                    ) THEN p.parent_pid ELSE NULL END,
+                    CASE WHEN EXISTS (
+                        SELECT 1 FROM processes par
+                        WHERE par.pid = p.parent_pid
+                          AND par.start_time = p.parent_start_time
+                          AND par.uid = ?1
+                    ) THEN p.parent_start_time ELSE NULL END,
+                    p.uid, a.depth + 1
+                FROM processes p
+                INNER JOIN active_procs a
+                   ON p.pid = a.parent_pid AND p.start_time = a.parent_start_time
+                WHERE p.uid = ?1 AND a.depth < 8
+            )
+            SELECT DISTINCT
+                pid, start_time, end_time, name, exe_path, parent_pid, parent_start_time, uid
+            FROM active_procs
+            ORDER BY start_time ASC, pid ASC;
+        "#;
+        let mut stmt = tx.prepare(SQL_UID)?;
+        stmt.query_map([i64::from(uid)], RawProcessRow::from_row)?
+            .collect::<Result<Vec<_>, _>>()?
+    } else {
+        const SQL_ADMIN: &str = r#"
+            WITH RECURSIVE active_procs(
+                process_id, pid, start_time, end_time, name, exe_path,
+                parent_pid, parent_start_time, uid, depth
+            ) AS (
+                SELECT
+                    process_id, pid, start_time, end_time, name, exe_path,
+                    parent_pid, parent_start_time, uid, 0
+                FROM processes
+                WHERE end_time IS NULL
+                   OR process_id IN (SELECT DISTINCT process_id FROM flows WHERE state != 'CLOSED')
+                UNION ALL
+                SELECT
+                    p.process_id, p.pid, p.start_time, p.end_time, p.name, p.exe_path,
+                    p.parent_pid, p.parent_start_time, p.uid, a.depth + 1
+                FROM processes p
+                INNER JOIN active_procs a
+                   ON p.pid = a.parent_pid AND p.start_time = a.parent_start_time
+                WHERE a.depth < 8
+            )
+            SELECT DISTINCT
+                pid, start_time, end_time, name, exe_path, parent_pid, parent_start_time, uid
+            FROM active_procs
+            ORDER BY start_time ASC, pid ASC;
+        "#;
+        let mut stmt = tx.prepare(SQL_ADMIN)?;
+        stmt.query_map([], RawProcessRow::from_row)?
+            .collect::<Result<Vec<_>, _>>()?
+    };
 
     raw_rows
         .into_iter()
@@ -147,7 +213,10 @@ fn load_active_processes(tx: &rusqlite::Transaction<'_>) -> Result<Vec<ProcessIn
         .collect()
 }
 
-fn load_active_flows(tx: &rusqlite::Transaction<'_>) -> Result<Vec<FlowRecord>, StorageError> {
+fn load_active_flows(
+    tx: &rusqlite::Transaction<'_>,
+    uid_filter: Option<u32>,
+) -> Result<Vec<FlowRecord>, StorageError> {
     const SQL: &str = r#"
         SELECT
             f.flow_id,
@@ -159,16 +228,19 @@ fn load_active_flows(tx: &rusqlite::Transaction<'_>) -> Result<Vec<FlowRecord>, 
             f.upload_bytes, f.download_bytes,
             f.upload_packets, f.download_packets,
             f.first_seen, f.last_seen,
-            f.state, f.close_reason
+            f.state, f.close_reason,
+            p.uid
         FROM flows f
         INNER JOIN processes p ON f.process_id = p.process_id
         WHERE f.state != 'CLOSED'
+          AND (?1 IS NULL OR p.uid = ?1)
         ORDER BY f.last_seen DESC;
     "#;
 
+    let uid_param = uid_filter.map(i64::from);
     let mut stmt = tx.prepare(SQL)?;
     let raw_rows = stmt
-        .query_map([], RawFlowRow::from_row)?
+        .query_map([uid_param], RawFlowRow::from_row)?
         .collect::<Result<Vec<_>, _>>()?;
 
     raw_rows
@@ -186,7 +258,7 @@ mod tests {
 
     use super::*;
     use crate::model::{CloseReason, FlowState, ProcessKey, Protocol};
-    use crate::storage::test_support::create_v4_schema;
+    use crate::storage::test_support::create_v5_schema;
 
     static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -201,9 +273,9 @@ mod tests {
     }
 
     #[test]
-    fn load_snapshot_reads_hierarchy_and_active_flows_only() {
+    fn load_snapshot_reads_hierarchy_uid_and_active_flows_only() {
         let conn = Connection::open_in_memory().unwrap();
-        create_v4_schema(&conn);
+        create_v5_schema(&conn);
 
         conn.execute_batch(
             r#"
@@ -213,17 +285,18 @@ mod tests {
                 ('daemon_pid', '4120'),
                 ('started_at', '1700000000000');
 
-            -- Closed parent still referenced by open child (must be included!)
-            INSERT INTO processes (process_id, pid, start_time, end_time, name, exe_path, parent_pid, parent_start_time)
-            VALUES (1, 100, 1000, 5000, 'firefox', '/usr/lib/firefox/firefox', NULL, NULL);
+            -- Closed root parent (UID 0)
+            INSERT INTO processes (process_id, pid, start_time, end_time, name, exe_path, parent_pid, parent_start_time, uid)
+            VALUES (1, 100, 1000, 5000, 'systemd', '/sbin/init', NULL, NULL, 0);
 
-            -- Running child process with an active flow
-            INSERT INTO processes (process_id, pid, start_time, end_time, name, exe_path, parent_pid, parent_start_time)
-            VALUES (2, 101, 2000, NULL, 'Isolated Web Co', '/usr/lib/firefox/firefox', 100, 1000);
+            -- Running child process owned by UID 1000 with an active flow
+            INSERT INTO processes (process_id, pid, start_time, end_time, name, exe_path, parent_pid, parent_start_time, uid)
+            VALUES (2, 101, 2000, NULL, 'Isolated Web Co', '/usr/lib/firefox/firefox', 100, 1000, 1000);
 
-            -- Old closed standalone process with closed flow (must NOT load into active snapshot!)
-            INSERT INTO processes (process_id, pid, start_time, end_time, name, exe_path, parent_pid, parent_start_time)
-            VALUES (3, 999, 500, 900, 'curl', '/usr/bin/curl', NULL, NULL);
+            -- Another UID (2000) active process and closed process (3)
+            INSERT INTO processes (process_id, pid, start_time, end_time, name, exe_path, parent_pid, parent_start_time, uid)
+            VALUES (3, 999, 500, 900, 'curl', '/usr/bin/curl', NULL, NULL, 1000),
+                   (4, 202, 2500, NULL, 'wget', '/usr/bin/wget', NULL, NULL, 2000);
 
             INSERT INTO flows (
                 process_id, protocol, interface_name, local_address, local_port,
@@ -234,7 +307,9 @@ mod tests {
             (2, 6, 'enp0s3', '10.0.2.15', 51234, '142.251.155.4', 443, 'i.ytimg.com',
              1024, 4096, 10, 20, 3000, 4000, 'ACTIVE', 'NOT_CLOSED'),
             (3, 6, 'enp0s3', '10.0.2.15', 40000, '93.184.216.34', 80, NULL,
-             100, 200, 1, 2, 600, 800, 'CLOSED', 'TCP_FIN');
+             100, 200, 1, 2, 600, 800, 'CLOSED', 'TCP_FIN'),
+            (4, 6, 'enp0s3', '10.0.2.15', 41000, '8.8.8.8', 443, NULL,
+             50, 60, 1, 1, 3500, 4100, 'ACTIVE', 'NOT_CLOSED');
             "#,
         )
             .unwrap();
@@ -242,28 +317,36 @@ mod tests {
         let mut reader = DatabaseReader::from_connection(conn);
         let snap = reader.load_snapshot().unwrap();
 
-        assert_eq!(snap.schema_version, 4);
+        assert_eq!(snap.schema_version, 5);
         assert_eq!(snap.instance_id, 987_654_321);
         assert_eq!(snap.committed_watermark, 420);
         assert_eq!(snap.daemon_pid, 4120);
-        assert_eq!(snap.processes.len(), 2);
+        assert_eq!(snap.processes.len(), 3);
         assert_eq!(snap.processes[0].key, ProcessKey::new(100, 1000));
+        assert_eq!(snap.processes[0].uid, Some(0));
         assert_eq!(snap.processes[1].parent, Some(ProcessKey::new(100, 1000)));
+        assert_eq!(snap.processes[1].uid, Some(1000));
+        assert_eq!(snap.processes[2].uid, Some(2000));
 
-        assert_eq!(snap.active_flows.len(), 1);
-        let flow = &snap.active_flows[0];
-        assert_eq!(flow.key.protocol, Protocol::Tcp);
-        assert_eq!(flow.hostname.as_deref(), Some("i.ytimg.com"));
-        assert_eq!(flow.interface_name.as_deref(), Some("enp0s3"));
-        assert_eq!(flow.state, FlowState::Active);
-        assert_eq!(flow.close_reason, CloseReason::NotClosed);
+        assert_eq!(snap.active_flows.len(), 2);
+
+        // Non-admin snapshot for UID 1000 excludes UID 0 & UID 2000 and redacts cross-UID parent (100, 1000)
+        let uid_snap = reader.load_snapshot_for_uid(Some(1000)).unwrap();
+        assert_eq!(uid_snap.processes.len(), 1);
+        assert_eq!(uid_snap.processes[0].key, ProcessKey::new(101, 2000));
+        assert_eq!(uid_snap.processes[0].parent, None);
+        assert_eq!(uid_snap.active_flows.len(), 1);
+        assert_eq!(uid_snap.active_flows[0].uid, Some(1000));
+        assert_eq!(uid_snap.active_flows[0].key.protocol, Protocol::Tcp);
+        assert_eq!(uid_snap.active_flows[0].state, FlowState::Active);
+        assert_eq!(uid_snap.active_flows[0].close_reason, CloseReason::NotClosed);
     }
 
     #[test]
     fn reject_unsupported_schema_version() {
         let conn = Connection::open_in_memory().unwrap();
-        create_v4_schema(&conn);
-        conn.execute("UPDATE schema_version SET version = 3;", [])
+        create_v5_schema(&conn);
+        conn.execute("UPDATE schema_version SET version = 4;", [])
             .unwrap();
 
         let mut reader = DatabaseReader::from_connection(conn);
@@ -271,8 +354,8 @@ mod tests {
         assert!(matches!(
             err,
             StorageError::UnsupportedSchemaVersion {
-                found: 3,
-                expected: 4
+                found: 4,
+                expected: 5
             }
         ));
     }
@@ -290,7 +373,7 @@ mod tests {
         {
             let writer = Connection::open(&path).unwrap();
             writer.pragma_update(None, "journal_mode", "WAL").unwrap();
-            create_v4_schema(&writer);
+            create_v5_schema(&writer);
             writer
                 .execute(
                     "INSERT INTO app_state (key, value) VALUES (?1, ?2);",
@@ -303,5 +386,30 @@ mod tests {
         let snap = reader.load_snapshot().unwrap();
         assert_eq!(snap.instance_id, 777);
         assert_eq!(snap.committed_watermark, 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn open_read_only_reports_permission_denied() {
+        use std::os::unix::fs::PermissionsExt;
+
+        // Skip if running as root inside CI/container where chmod 000 is bypassed.
+        if crate::net::current_euid() == 0 {
+            return;
+        }
+
+        let id = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "netscope_perm_denied_{}_{}.db",
+            std::process::id(),
+            id
+        ));
+        std::fs::write(&path, b"").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+        let err = DatabaseReader::open_read_only(&path).err().unwrap();
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+        let _ = std::fs::remove_file(&path);
+        assert!(matches!(err, StorageError::PermissionDenied(_)));
     }
 }

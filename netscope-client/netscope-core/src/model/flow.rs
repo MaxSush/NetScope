@@ -206,6 +206,8 @@ pub struct CanonicalFlowKey {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FlowRecord {
     pub key: CanonicalFlowKey,
+    /// Owning effective UID of the process (when known); `None` means unknown (admin-only).
+    pub uid: Option<u32>,
     /// SQLite `flows.flow_id` (`AUTOINCREMENT`), when loaded from DB.
     pub db_flow_id: Option<i64>,
     /// Daemon runtime `FlowTable` `flow_id` (`FLOW_DELTA.flow_id`), when seen via IPC.
@@ -293,6 +295,7 @@ mod tests {
                 remote: v4,
             },
             db_flow_id: Some(1),
+            uid: Some(1000),
             ipc_flow_id: Some(7),
             hostname: None,
             ifindex: 2,

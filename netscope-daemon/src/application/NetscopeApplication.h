@@ -20,6 +20,7 @@
 
 #include <persistence/PersistenceService.h>
 #include <database/SQLiteDatabase.h>
+#include <query/SQLiteQueryProvider.h>
 
 #include <server/IpcStreamServer.h>
 
@@ -62,6 +63,7 @@ namespace netscope
 
 		storage::SQLiteDatabase m_database;
 		storage::PersistenceService m_persistenceService;
+		storage::SQLiteQueryProvider m_queryProvider;
 
 		ipc::IpcStreamServer m_ipcServer;
 

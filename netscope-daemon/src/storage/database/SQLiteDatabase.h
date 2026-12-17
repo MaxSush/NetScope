@@ -15,6 +15,7 @@ namespace netscope::storage
 		~SQLiteDatabase() override;
 
 		DatabaseResult Open(const std::string& path) override;
+		DatabaseResult OpenReadOnly(const std::string& path);
 		void Close() override;
 		bool IsOpen() const override;
 

@@ -40,6 +40,7 @@ pub struct ProcessInfo {
     pub name: String,
     pub exe_path: String,
     pub end_time: Option<u64>,
+    pub uid: Option<u32>,
 }
 
 impl ProcessInfo {
@@ -160,6 +161,7 @@ mod tests {
             name: String::new(),
             exe_path: String::from("/usr/bin/curl"),
             end_time: None,
+            uid: Some(1000),
         };
         assert!(proc_info.is_running());
         assert_eq!(proc_info.display_name(), "<unknown>");

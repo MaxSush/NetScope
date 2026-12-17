@@ -25,6 +25,16 @@ namespace netscope::flow
 		uint64_t GetFlowId() const { return m_snapshot.flow_id; }
 		void SetIfIndex(uint32_t ifindex) { m_snapshot.ifindex = ifindex; }
 		uint32_t IfIndex() const { return m_snapshot.ifindex; }
+		void SetProcessIdentity(uint64_t startTime, std::optional<uint32_t> uid)
+		{
+			m_snapshot.process_start_time = startTime;
+			if (!m_snapshot.uid.has_value() && uid.has_value())
+			{
+				m_snapshot.uid = uid;
+			}
+		}
+		uint64_t GetProcessStartTime() const { return m_snapshot.process_start_time; }
+		std::optional<uint32_t> GetUid() const { return m_snapshot.uid; }
 
 		pid_t GetPID() const;
 		const FlowKey& GetKey() const;
