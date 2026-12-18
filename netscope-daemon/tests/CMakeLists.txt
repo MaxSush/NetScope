@@ -6,6 +6,7 @@ add_executable(NetScopeTests
     "ConfigLoaderTest.cpp"
     "ipc/IpcStreamTests.cpp"
     "hardening/Phase2HardeningTests.cpp"
+    "hardening/Phase4TelemetryAndLoadTests.cpp"
     "process/ProcessHierarchyTests.cpp"
     "processing/NetworkCoordinatorHierarchyTests.cpp"
     "storage/ProcessHierarchyStorageTests.cpp" )

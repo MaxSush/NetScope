@@ -31,6 +31,7 @@ namespace netscope
 		size_t logMaxFiles = 3;
 		size_t rawQueueCapacity = 65536;
 		Milliseconds shutdownDrainTimeout{ 5000 };
+		Seconds healthLogInterval{ 60 };
 
 		// FLOW LIFECYCLE
 		Seconds flowIdleTimeout{ 30 };
@@ -59,7 +60,7 @@ namespace netscope
 
 		// IPC
 		std::string socketPath = "/run/netscope/netscope.sock";
-		size_t ipcQueueCapacity = 16384;
+		size_t ipcQueueCapacity = 65536;
 		Seconds heartbeatInterval{ 5 };
 
 		// Metadata (last loaded TOML config file path, if any)

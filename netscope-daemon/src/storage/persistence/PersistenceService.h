@@ -34,6 +34,18 @@ namespace netscope::storage
 		UNHEALTHY
 	};
 
+	struct PersistenceMetrics
+	{
+		QueueMetrics queue{};
+		PersistenceHealth health = PersistenceHealth::HEALTHY;
+		uint64_t batchesCommitted = 0;
+		uint64_t rawEventsInBatches = 0;
+		uint64_t coalescedEventsPersisted = 0;
+		uint64_t batchRetries = 0;
+		uint64_t retentionRuns = 0;
+		uint64_t retentionFailures = 0;
+	};
+
 	struct ProcessIdentityKey
 	{
 		uint32_t pid = 0;
@@ -74,6 +86,7 @@ namespace netscope::storage
 		bool WaitForCompletion(Milliseconds timeout);
 		PersistenceHealth Health() const { return m_health.load(std::memory_order_acquire); }
 		uint64_t WatermarkCeilingSeq() const { return m_watermarkCeilingSeq.load(std::memory_order_acquire); }
+		PersistenceMetrics GetMetrics() const;
 
 		// IOrderedEventSubscriber — non-blocking under coordinator's m_publishMutex
 		void OnOrderedEvent(const processing::SequencedEvent& event) override;
@@ -115,6 +128,7 @@ namespace netscope::storage
 		std::unordered_map<uint32_t, int64_t> m_pidFallbackCache;
 
 		std::vector<PersistenceEvent> m_batchBuffer;
+		size_t m_currentBatchRawEvents = 0;
 		uint64_t m_batchHighestSeq = 0;
 		BatchLoopState m_loopState = BatchLoopState::WAITING_FOR_EVENTS;
 
@@ -142,7 +156,15 @@ namespace netscope::storage
 		std::condition_variable m_completionCv;
 		bool m_workerDone = false;
 
+		std::atomic<uint64_t> m_batchesCommitted{ 0 };
+		std::atomic<uint64_t> m_rawEventsInBatches{ 0 };
+		std::atomic<uint64_t> m_coalescedEventsPersisted{ 0 };
+		std::atomic<uint64_t> m_batchRetries{ 0 };
+		std::atomic<uint64_t> m_retentionRuns{ 0 };
+		std::atomic<uint64_t> m_retentionFailures{ 0 };
+
 	private:
+		bool ExecuteRetentionTransaction();
 		void TransitionToUnhealthy(uint64_t ceilingSeq, const char* reason);
 		bool BuildBatch();
 		void Optimize();

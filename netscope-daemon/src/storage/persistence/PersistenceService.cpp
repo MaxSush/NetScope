@@ -114,6 +114,7 @@ namespace netscope::storage
 
 		LOG_ERROR("PersistBatch() failed (retaining batch of {} events up to seq={}): {}",
 			m_batchBuffer.size(), m_batchHighestSeq, res.message);
+		m_batchRetries.fetch_add(1, std::memory_order_relaxed);
 
 		{
 			std::lock_guard lock(m_stateMutex);
@@ -156,6 +157,15 @@ namespace netscope::storage
 
 	void PersistenceService::RunRetention()
 	{
+		m_retentionRuns.fetch_add(1, std::memory_order_relaxed);
+		if (!ExecuteRetentionTransaction())
+		{
+			m_retentionFailures.fetch_add(1, std::memory_order_relaxed);
+		}
+	}
+
+	bool PersistenceService::ExecuteRetentionTransaction()
+	{
 		std::lock_guard dbLock(m_dbMutex);
 
 		const auto& config = Config::Get();
@@ -165,7 +175,7 @@ namespace netscope::storage
 		if (!res)
 		{
 			LOG_ERROR("Retention transaction failed: {}", res.message);
-			return;
+			return false;
 		}
 
 		// 1. Purge old closed flows
@@ -182,20 +192,20 @@ namespace netscope::storage
 			{
 				LOG_ERROR("Retention Prepare(PurgeFlowSql) failed: {}", res.message);
 				m_db.Rollback();
-				return;
+				return false;
 			}
 			res = statement->Bind(1, flowCutoff);
 			if (!res)
 			{
 				LOG_ERROR("Retention Bind(PurgeFlowSql) failed: {}", res.message);
 				m_db.Rollback();
-				return;
+				return false;
 			}
 			if (statement->Execute() != StepResult::DONE)
 			{
 				LOG_ERROR("Retention Execute(PurgeFlowSql) failed");
 				m_db.Rollback();
-				return;
+				return false;
 			}
 		}
 
@@ -207,7 +217,7 @@ namespace netscope::storage
 		{
 			LOG_ERROR("Retention RollUpDaily(yesterday) failed: {}", res.message);
 			m_db.Rollback();
-			return;
+			return false;
 		}
 		if (config.hourlyRetentionDays >= 1)
 		{
@@ -216,7 +226,7 @@ namespace netscope::storage
 			{
 				LOG_ERROR("Retention RollUpDaily(today) failed: {}", res.message);
 				m_db.Rollback();
-				return;
+				return false;
 			}
 		}
 
@@ -227,7 +237,7 @@ namespace netscope::storage
 		{
 			LOG_ERROR("Retention PurgeHourlyBefore failed: {}", res.message);
 			m_db.Rollback();
-			return; 
+			return false; 
 		}
 
 		int64_t dailyCutoff = now - (static_cast<int64_t>(config.dailyRetentionDays) * 86400000);
@@ -236,7 +246,7 @@ namespace netscope::storage
 		{
 			LOG_ERROR("Retention PurgeDailyBefore failed: {}", res.message);
 			m_db.Rollback();
-			return;
+			return false;
 		}
 
 		// 4. Purge orphaned closed processes (preserve closed parents still referenced by retained children)
@@ -258,7 +268,7 @@ namespace netscope::storage
 		{
 			LOG_ERROR("Retention PurgeOrphanSql failed: {}", res.message);
 			m_db.Rollback();
-			return;
+			return false;
 		}
 
 		// 5. Roll up interface bandwidth
@@ -267,7 +277,7 @@ namespace netscope::storage
 		{
 			LOG_ERROR("Retention interface RollUpDaily(yesterday) failed: {}", res.message);
 			m_db.Rollback();
-			return;
+			return false;
 		}
 		if (config.hourlyRetentionDays >= 1)
 		{
@@ -276,7 +286,7 @@ namespace netscope::storage
 			{
 				LOG_ERROR("Retention interface RollUpDaily(today) failed: {}", res.message);
 				m_db.Rollback();
-				return;
+				return false;
 			}
 		}
 
@@ -286,7 +296,7 @@ namespace netscope::storage
 		{
 			LOG_ERROR("Retention interface PurgeHourlyBefore failed: {}", res.message);
 			m_db.Rollback();
-			return;
+			return false;
 		}
 
 		res = m_interfaceBandwidthRepository.PurgeDailyBefore(dailyCutoff);
@@ -294,7 +304,7 @@ namespace netscope::storage
 		{
 			LOG_ERROR("Retention interface PurgeDailyBefore failed: {}", res.message);
 			m_db.Rollback();
-			return;
+			return false;
 		}
 
 		res = m_db.Commit();
@@ -302,16 +312,31 @@ namespace netscope::storage
 		{
 			LOG_ERROR("Retention commit failed: {}", res.message);
 			m_db.Rollback();
-			return;
+			return false;
 		}
 
 		LOG_INFO("Retention policy executed successfully");
+		return true;
 	}
 
 	bool PersistenceService::WaitForCompletion(Milliseconds timeout)
 	{
 		std::unique_lock lock(m_completionMutex);
 		return m_completionCv.wait_for(lock, timeout, [this]() { return m_workerDone; });
+	}
+
+	PersistenceMetrics PersistenceService::GetMetrics() const
+	{
+		return PersistenceMetrics{
+			m_queue.GetMetrics(),
+			Health(),
+			m_batchesCommitted.load(std::memory_order_relaxed),
+			m_rawEventsInBatches.load(std::memory_order_relaxed),
+			m_coalescedEventsPersisted.load(std::memory_order_relaxed),
+			m_batchRetries.load(std::memory_order_relaxed),
+			m_retentionRuns.load(std::memory_order_relaxed),
+			m_retentionFailures.load(std::memory_order_relaxed)
+		};
 	}
 
 	void PersistenceService::OnOrderedEvent(const processing::SequencedEvent& event)
@@ -414,7 +439,8 @@ namespace netscope::storage
 
 	void PersistenceService::Optimize()
 	{
-		// Record highest original sequence represented in this batch BEFORE coalescing
+		// Record raw batch size and highest original sequence BEFORE coalescing
+		m_currentBatchRawEvents = m_batchBuffer.size();
 		m_batchHighestSeq = 0;
 		for (const auto& seqEvent : m_batchBuffer)
 		{
@@ -576,6 +602,9 @@ namespace netscope::storage
 
 		// ONLY update in-memory caches after durable SQLite commit succeeds
 		ApplyOverlay(overlay);
+		m_batchesCommitted.fetch_add(1, std::memory_order_relaxed);
+		m_rawEventsInBatches.fetch_add(m_currentBatchRawEvents, std::memory_order_relaxed);
+		m_coalescedEventsPersisted.fetch_add(m_batchBuffer.size(), std::memory_order_relaxed);
 		return DatabaseResult::Ok();
 	}
 

@@ -10,6 +10,7 @@ log_max_size_mb = 10
 log_max_files = 3
 raw_queue_capacity = 65536
 shutdown_drain_timeout_ms = 5000
+health_log_interval_secs = 60
 
 [flow]
 idle_timeout_secs = 30
@@ -38,5 +39,5 @@ interval_secs = 5
 
 [ipc]
 socket_path = "/run/netscope/netscope.sock"
-queue_capacity = 16384
+queue_capacity = 65536
 heartbeat_interval_secs = 5

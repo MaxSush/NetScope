@@ -13,6 +13,24 @@
 
 namespace netscope
 {
+	namespace
+	{
+		const char* PersistenceHealthName(storage::PersistenceHealth health)
+		{
+			switch (health)
+			{
+			case storage::PersistenceHealth::HEALTHY:
+				return "HEALTHY";
+			case storage::PersistenceHealth::RETRYING_DB_ERROR:
+				return "RETRYING_DB_ERROR";
+			case storage::PersistenceHealth::UNHEALTHY:
+				return "UNHEALTHY";
+			default:
+				return "UNKNOWN";
+			}
+		}
+	}
+
 NetscopeApplication::NetscopeApplication(std::function<void()> onUnhealthy)
 		: m_onUnhealthy(std::move(onUnhealthy)),
 		 m_queue(Config::Get().rawQueueCapacity),
@@ -115,6 +133,8 @@ NetscopeApplication::NetscopeApplication(std::function<void()> onUnhealthy)
 
 		m_lifecycleThread = std::thread([this]()
 			{
+				const auto healthInterval = Config::Get().healthLogInterval;
+				auto nextHealthLog = Steady_Clock::now() + healthInterval;
 				// Run initial tick immediately so recovered processes that exited during startup seeding are detected
 				while (m_running.load(std::memory_order_acquire))
 				{
@@ -122,6 +142,16 @@ NetscopeApplication::NetscopeApplication(std::function<void()> onUnhealthy)
 
 					m_lifecycleScheduler.Process();
 					m_ipcServer.SetActiveFlowCount(static_cast<uint32_t>(m_flowManager.ActiveFlowCount()));
+
+					if (healthInterval > Seconds(0))
+					{
+						const auto now = Steady_Clock::now();
+						if (now >= nextHealthLog)
+						{
+							LogHealthSummary("periodic", GetHealthSnapshot());
+							nextHealthLog = now + healthInterval;
+						}
+					}
 
 					std::unique_lock lock(m_stopMutex);
 					m_stopCv.wait_for(lock, Config::Get().lifecycleInterval, [this]()
@@ -236,6 +266,10 @@ NetscopeApplication::NetscopeApplication(std::function<void()> onUnhealthy)
 			m_captureRuntimeThread.join();
 		}
 
+		// Read kernel ringbuf drop counter BEFORE m_capture.Stop() unloads BPF maps.
+		const uint64_t finalKernelDrops = m_capture.KernelRingbufDrops();
+		const uint64_t finalUserspaceDrops = m_capture.UserspaceDrops();
+
 		m_capture.Stop();
 
 		if (m_hostnameThread.joinable()) 
@@ -289,6 +323,62 @@ NetscopeApplication::NetscopeApplication(std::function<void()> onUnhealthy)
 			}
 			m_database.Close();
 		}
+
+		LogHealthSummary("shutdown", BuildHealthSnapshot(finalKernelDrops, finalUserspaceDrops));
+	}
+
+	RuntimeHealthSnapshot NetscopeApplication::GetHealthSnapshot() const
+	{
+		return BuildHealthSnapshot(m_capture.KernelRingbufDrops(), m_capture.UserspaceDrops());
+	}
+
+	RuntimeHealthSnapshot NetscopeApplication::BuildHealthSnapshot(uint64_t kernelRingbufDrops, uint64_t userspaceDrops) const
+	{
+		RuntimeHealthSnapshot snap{};
+		snap.kernelRingbufDrops = kernelRingbufDrops;
+		snap.userspaceDrops = userspaceDrops;
+		snap.activeFlows = m_flowManager.ActiveFlowCount();
+		snap.rawQueue = m_queue.GetMetrics();
+		snap.ipc = m_ipcServer.GetMetrics();
+		snap.persistence = m_persistenceService.GetMetrics();
+		return snap;
+	}
+
+	void NetscopeApplication::LogHealthSummary(const char* phase, const RuntimeHealthSnapshot& snap) const
+	{
+		LOG_INFO(
+			"Health summary ({}): ringbuf_drops={} userspace_drops={} active_flows={} "
+			"raw_queue={}/{}(hwm={},pushed={},dropped={}) "
+			"ipc_clients={} ipc_queue={}/{}(hwm={},dropped={},events={},overflows={},slow_disconnects={}) "
+			"persistence={} persist_queue={}/{}(hwm={},dropped={},batches={},raw={},coalesced={},retries={},retention={}/{})",
+			phase,
+			snap.kernelRingbufDrops,
+			snap.userspaceDrops,
+			snap.activeFlows,
+			snap.rawQueue.currentSize,
+			snap.rawQueue.capacity,
+			snap.rawQueue.highWatermark,
+			snap.rawQueue.totalPushed,
+			snap.rawQueue.totalDropped,
+			snap.ipc.activeClients,
+			snap.ipc.queue.currentSize,
+			snap.ipc.queue.capacity,
+			snap.ipc.queue.highWatermark,
+			snap.ipc.queue.totalDropped,
+			snap.ipc.totalEventsProcessed,
+			snap.ipc.queueOverflows,
+			snap.ipc.slowClientDisconnects,
+			PersistenceHealthName(snap.persistence.health),
+			snap.persistence.queue.currentSize,
+			snap.persistence.queue.capacity,
+			snap.persistence.queue.highWatermark,
+			snap.persistence.queue.totalDropped,
+			snap.persistence.batchesCommitted,
+			snap.persistence.rawEventsInBatches,
+			snap.persistence.coalescedEventsPersisted,
+			snap.persistence.batchRetries,
+			snap.persistence.retentionRuns,
+			snap.persistence.retentionFailures);
 	}
 
 	bool netscope::NetscopeApplication::InitializeDatabase()
