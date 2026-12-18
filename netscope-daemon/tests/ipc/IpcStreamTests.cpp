@@ -1433,10 +1433,10 @@ TEST_F(IpcStreamServerTest, QueueOverflowSendsResyncRequiredAndDisconnects)
 	close(fd);
 }
 
-// Slow client (> 64 KiB pending buffer) is disconnected without starving healthy clients
+// Slow client (> 2 MiB pending buffer) is disconnected without starving healthy clients
 TEST_F(IpcStreamServerTest, SlowClientEvictedWithoutDroppingFastClient)
 {
-	// Long hostname increases frame size (~200 bytes) to fill socket + 64KiB buffer quickly
+	// Long hostname increases frame size (~200 bytes) to fill socket + 2 MiB buffer quickly
 	m_dnsCache.Insert(MakeIPv4("93.184.216.34"), std::string(180, 'a'), hostname::ResolutionSource::SNI, Seconds(60));
 	StartServer(32768);
 
@@ -1467,7 +1467,7 @@ TEST_F(IpcStreamServerTest, SlowClientEvictedWithoutDroppingFastClient)
 			}
 		});
 
-	constexpr uint64_t kBurst = 6000; // ~1.8 MiB > Linux AF_UNIX sndbuf + 64 KiB
+	constexpr uint64_t kBurst = 12000; // ~3.6 MiB > Linux AF_UNIX sndbuf + 2 MiB
 	for (uint64_t s = 1; s <= kBurst; ++s)
 	{
 		m_server->OnOrderedEvent(processing::SequencedEvent{ s, MakeFlowUpdated(1, 101, 50001, s) });

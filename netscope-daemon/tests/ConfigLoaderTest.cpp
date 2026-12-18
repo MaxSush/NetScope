@@ -434,3 +434,36 @@ TEST_F(ConfigLoaderTest, ParseDaemonCliArgs_HandlesFlagsAndRejectsBadInput)
         EXPECT_FALSE(ParseDaemonCliArgs(4, argv).HasValue());
     }
 }
+
+// 12. Strict loader parses general.health_log_interval_secs and rejects negative values
+TEST_F(ConfigLoaderTest, LoadStrict_ValidatesHealthLogIntervalSecs)
+{
+    const std::string missingSys = (m_tempDir / "missing_system.toml").string();
+
+    {
+        const std::string path = CreateTempConfigFile("health_periodic.toml", R"(
+[general]
+health_log_interval_secs = 15
+)");
+        auto res = ConfigLoader::LoadStrict(path, missingSys, std::string{});
+        ASSERT_TRUE(res.HasValue()) << res.Error();
+        EXPECT_EQ(res.Value().healthLogInterval, Seconds(15));
+    }
+    {
+        const std::string path = CreateTempConfigFile("health_disabled.toml", R"(
+[general]
+health_log_interval_secs = 0
+)");
+        auto res = ConfigLoader::LoadStrict(path, missingSys, std::string{});
+        ASSERT_TRUE(res.HasValue()) << res.Error();
+        EXPECT_EQ(res.Value().healthLogInterval, Seconds(0));
+    }
+    {
+        const std::string path = CreateTempConfigFile("health_negative.toml", R"(
+[general]
+health_log_interval_secs = -1
+)");
+        auto res = ConfigLoader::LoadStrict(path, missingSys, std::string{});
+        EXPECT_FALSE(res.HasValue());
+    }
+}

@@ -73,7 +73,7 @@ namespace netscope::ipc
 	constexpr size_t	MAX_PENDING_RPC_BYTES		= 16 * 1024 * 1024;  // 16 MiB
 	constexpr size_t	FRAME_HEADER_SIZE			= 5;   // 4 (payload_length) + 1 (frame_type)
 	constexpr size_t	MAX_STRING_LENGTH			= 256;
-	constexpr size_t	SLOW_CLIENT_BUFFER_LIMIT	= 64 * 1024;  // 64 KiB
+	constexpr size_t	SLOW_CLIENT_BUFFER_LIMIT	= 2 * 1024 * 1024;  // 2 MiB
 
 	class ByteWriter
 	{

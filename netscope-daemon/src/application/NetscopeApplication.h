@@ -27,6 +27,16 @@
 
 namespace netscope
 {
+	struct RuntimeHealthSnapshot
+	{
+		uint64_t kernelRingbufDrops = 0;
+		uint64_t userspaceDrops = 0;
+		size_t activeFlows = 0;
+		QueueMetrics rawQueue{};
+		ipc::IpcServerMetrics ipc{};
+		storage::PersistenceMetrics persistence{};
+	};
+
 	class NetscopeApplication
 	{
 	public:
@@ -37,12 +47,15 @@ namespace netscope
 		void Stop();
 
 		bool InitializeDatabase();
+		RuntimeHealthSnapshot GetHealthSnapshot() const;
 
 	private:
 		static uint64_t GenerateInstanceId();
 		uint64_t m_instanceId = GenerateInstanceId();
 
 		bool StartupAppState();
+		RuntimeHealthSnapshot BuildHealthSnapshot(uint64_t kernelRingbufDrops, uint64_t userspaceDrops) const;
+		void LogHealthSummary(const char* phase, const RuntimeHealthSnapshot& snap) const;
 
 		std::function<void()> m_onUnhealthy;
 

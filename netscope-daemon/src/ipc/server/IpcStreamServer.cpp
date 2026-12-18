@@ -111,6 +111,7 @@ namespace netscope::ipc
 		{
 			if (!m_overflowFlag.exchange(true, std::memory_order_acq_rel))
 			{
+				m_queueOverflows.fetch_add(1, std::memory_order_relaxed);
 				LOG_WARN("IPC event queue overflow started at seq={}", event.seq);
 			}
 		}
@@ -250,6 +251,17 @@ namespace netscope::ipc
 	uint32_t IpcStreamServer::GetClientCount() const
 	{
 		return m_clientCount.load(std::memory_order_acquire);
+	}
+
+	IpcServerMetrics IpcStreamServer::GetMetrics() const
+	{
+		return IpcServerMetrics{
+			m_eventQueue.GetMetrics(),
+			GetClientCount(),
+			m_totalEventsProcessed.load(std::memory_order_relaxed),
+			m_queueOverflows.load(std::memory_order_relaxed),
+			m_slowClientDisconnects.load(std::memory_order_relaxed)
+		};
 	}
 
 	bool IpcStreamServer::SetupListenSocket()
@@ -540,12 +552,16 @@ namespace netscope::ipc
 		}
 	}
 
-	void IpcStreamServer::DisconnectClient(int fd, const char* reason)
+	void IpcStreamServer::DisconnectClient(int fd, const char* reason, bool countSlowDisconnect)
 	{
 		auto it = m_clients.find(fd);
 		if (it == m_clients.end())
 		{
 			return;
+		}
+		if (countSlowDisconnect)
+		{
+			m_slowClientDisconnects.fetch_add(1, std::memory_order_relaxed);
 		}
 		LOG_INFO("IPC: Disconnecting client fd={} uid={} reason={}", fd, it->second.uid, reason);
 
@@ -1100,7 +1116,7 @@ namespace netscope::ipc
 
 			if (!it->second.EnqueueRpcFrames(std::move(comp.frames)))
 			{
-				DisconnectClient(comp.fd, "pending RPC buffer limit exceeded");
+				DisconnectClient(comp.fd, "pending RPC buffer limit exceeded", true);
 				continue;
 			}
 			FlushRpcChunks(comp.fd);
@@ -1128,10 +1144,16 @@ namespace netscope::ipc
 			DisconnectAllClients(ResyncReason::QUEUE_OVERFLOW);
 
 			const uint64_t overflowHighSeq = CurrentSeq();
+			uint64_t drained = 0;
 			while (auto evt = m_eventQueue.TryPop())
 			{
+				++drained;
 				(void)BuildTrackedFrame(*evt);
 				m_processedSeq = std::max(m_processedSeq, evt->seq);
+			}
+			if (drained > 0)
+			{
+				m_totalEventsProcessed.fetch_add(drained, std::memory_order_relaxed);
 			}
 			m_processedSeq = std::max(m_processedSeq, overflowHighSeq);
 			m_replayBuffer.Clear();
@@ -1139,8 +1161,12 @@ namespace netscope::ipc
 			return;
 		}
 
+		uint64_t drained = 0;
+		std::vector<int> liveFds;
+		liveFds.reserve(m_clients.size());
 		while (auto evt = m_eventQueue.TryPop())
 		{
+			++drained;
 			auto frame = BuildTrackedFrame(*evt);
 			const uint64_t seq = evt->seq;
 			m_processedSeq = seq;
@@ -1149,42 +1175,48 @@ namespace netscope::ipc
 				continue;
 			}
 
-			m_replayBuffer.Push(frame);
-
-			std::vector<int> liveFds;
-			liveFds.reserve(m_clients.size());
-			for (auto& [fd, client] : m_clients)
+			if (!m_clients.empty())
 			{
-				if (client.state == ClientConnection::State::LIVE)
+				liveFds.clear();
+				for (auto& [fd, client] : m_clients)
 				{
-					liveFds.push_back(fd);
+					if (client.state == ClientConnection::State::LIVE)
+					{
+						liveFds.push_back(fd);
+					}
+				}
+
+				for (int fd : liveFds)
+				{
+					auto clientIt = m_clients.find(fd);
+					if (clientIt == m_clients.end())
+					{
+						continue;
+					}
+					if (!IsEventVisibleToClient(clientIt->second, frame.uid))
+					{
+						continue;
+					}
+					if (seq <= clientIt->second.replayEndSeq)
+					{
+						continue;
+					}
+
+					const auto& bytes = (!clientIt->second.isAdmin && !frame.redactedData.empty())
+						? frame.redactedData
+						: frame.data;
+					if (WriteToClient(fd, bytes))
+					{
+						clientIt->second.lastSentSeq = seq;
+					}
 				}
 			}
 
-			for (int fd : liveFds)
-			{
-				auto clientIt = m_clients.find(fd);
-				if (clientIt == m_clients.end())
-				{
-					continue;
-				}
-				if (!IsEventVisibleToClient(clientIt->second, frame.uid))
-				{
-					continue;
-				}
-				if (seq <= clientIt->second.replayEndSeq)
-				{
-					continue;
-				}
-
-				const auto& bytes = (!clientIt->second.isAdmin && !frame.redactedData.empty())
-					? frame.redactedData
-					: frame.data;
-				if (WriteToClient(fd, bytes))
-				{
-					clientIt->second.lastSentSeq = seq;
-				}
-			}
+			m_replayBuffer.Push(std::move(frame));
+		}
+		if (drained > 0)
+		{
+			m_totalEventsProcessed.fetch_add(drained, std::memory_order_relaxed);
 		}
 	}
 
@@ -1493,7 +1525,7 @@ namespace netscope::ipc
 
 			if (client.ExceedsSlowClientLimit())
 			{
-				DisconnectClient(fd, "slow client buffer exceeded");
+				DisconnectClient(fd, "slow client buffer exceeded", true);
 				return false;
 			}
 			return true;
@@ -1520,7 +1552,7 @@ namespace netscope::ipc
 
 					if (client.ExceedsSlowClientLimit())
 					{
-						DisconnectClient(fd, "slow client buffer exceeded");
+						DisconnectClient(fd, "slow client buffer exceeded", true);
 						return false;
 					}
 					return true;

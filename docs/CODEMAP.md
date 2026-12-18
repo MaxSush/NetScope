@@ -27,17 +27,25 @@ The NetScope C++17 daemon (`netscope-daemon/`) consists of the following CMake t
 *   **app** (`NetScope`, output binary `netscoped`)
     *   **Dependencies:** `PRIVATE NetScopeApplication`, `PRIVATE NetScopeFlow`, `PRIVATE NetScopePacketCapture`, `PRIVATE NetScopeProcess`, `PRIVATE NetScopeProcessor`
 
-> **Note:** Terminal presentation lives externally in the `netscope-client/` Rust workspace (`netscope-core` + `netscope-tui`, with `netscope-desktop` planned for Phase 4) on top of **SQLite (`v5`)**, **UDS binary IPC (`v4`)** with daemon-enforced `SO_PEERCRED` per-user isolation, and **`runtime.toml`** discovery.
+> **Note:** Terminal presentation lives externally in the `netscope-client/` Rust workspace (`netscope-core` +
+> `netscope-tui`, with `netscope-desktop` planned for Phase 5) on top of **SQLite (`v5`)**, **UDS binary IPC (`v4`)** with
+> daemon-enforced `SO_PEERCRED` per-user isolation, and **`runtime.toml`** discovery.
 
 ---
 
 ## 2. Daemon Module Interfaces, Class Contracts & Workings (`netscope-daemon/`)
 
 ### Core (`netscope-daemon/src/core`)
-*   `Config` / `ConfigLoader`: Loads TOML settings in priority order (`/etc/netscope/netscope-config.toml` -> `$XDG_CONFIG_HOME` / `~/.config/netscope/netscope-config.toml` -> CLI `--config`), tracking `loadedConfigPath` and covering database/BPF paths, logging, raw/persistence/IPC bounded queues, timeouts, and retention windows.
+
+* `Config` / `ConfigLoader` / `CliOptions`: Parses CLI flags (`ParseDaemonCliArgs()` for `--help`, `--version`,
+  `--config`), loads TOML settings in priority order (`/etc/netscope/netscope-config.toml` -> `$XDG_CONFIG_HOME` /
+  `~/.config/netscope/netscope-config.toml` -> `--config`) via `LoadStrict()` (fail-fast on invalid/missing overrides),
+  and configures `health_log_interval_secs`, queues, timeouts, and retention windows.
 *   `RuntimeInfo` (`RuntimeInfo.h/.cpp`): Provides `NormalizeAbsolutePath()` and atomic `WriteRuntimeInfo()` (written with `O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC` + `rename`, `chmod 0644`) to `/run/netscope/runtime.toml`, falling back only to user-private XDG directories (`$XDG_RUNTIME_DIR/netscope/runtime.toml`, then `$XDG_STATE_HOME` / `~/.local/state/netscope/runtime.toml`)—never `/tmp`. Stores `instance_id` as a string because TOML integers are signed 64-bit.
 *   `Logger`: Thread-safe rotating file logger (`logs/netscope.log`) + `stderr` color sink with configurable level and shutdown flush.
-*   `BoundedEventQueue<T>` / `EventQueue<T>`: Thread-safe bounded/unbounded queues supporting `TryPush()`, `Pop()`, `PopBatch()`, `PopFor()`, and drain-on-shutdown (`Shutdown()`).
+* `BoundedEventQueue<T>` / `EventQueue<T>`: Thread-safe bounded/unbounded queues supporting `TryPush()`, `Pop()`,
+  `PopBatch()`, `PopFor()`, drain-on-shutdown (`Shutdown()`), and `QueueMetrics` (`GetMetrics()`, `HighWatermark()`,
+  `TotalPushed()`, `TotalDropped()`).
 *   `IOrderedEventSubscriber`: Subscriber interface receiving monotonically sequenced `processing::SequencedEvent` records under `NetworkCoordinator::m_publishMutex`.
 *   `DomainEventBus<T>` / `Thread` / `Timer` / `Expected` / `HashUtils`: Base concurrency, timing, hashing, and error-handling primitives.
 
@@ -51,7 +59,14 @@ The NetScope C++17 daemon (`netscope-daemon/`) consists of the following CMake t
 *   `DomainEvent`: `std::variant<FlowCreatedEvent, FlowUpdatedEvent, FlowClosedEvent, ProcessDiscoveredEvent, ProcessClosedEvent>`.
 
 ### Flow (`netscope-daemon/src/flow`)
-*   `InterfaceResolver` (`net/InterfaceResolver.{h,cpp}`): Maps `ifindex -> interface name` (`if_indextoname` cache) and resolves missing `ifindex == 0` routes via `ResolveRoute(destination)` (`SOCK_DGRAM | SOCK_CLOEXEC` kernel `connect()` + `getsockname()` + `getifaddrs()`, handling `IN6_IS_ADDR_V4MAPPED`, guarding `0.0.0.0`/`::`, never caching `0` failures permanently, and bounding `m_routeCache` at `8192` entries). Also supports an injectable `RouteProbeFn` for deterministic tests.
+
+* `InterfaceResolver` (`net/InterfaceResolver.{h,cpp}`): Thread-safe (`std::mutex`) mapping of
+  `ifindex -> interface name` (`if_indextoname` cache) and missing `ifindex == 0` route resolution via
+  `ResolveRoute(destination)` (`SOCK_DGRAM | SOCK_CLOEXEC` kernel `connect()` + `getsockname()` + `getifaddrs()`,
+  handling `IN6_IS_ADDR_V4MAPPED`, guarding `0.0.0.0`/`::`, never caching `0` failures permanently, bounding
+  `m_routeCache` at `8192` entries, and invalidating stale caches via `30s` TTL `RefreshIfExpired()` invoked from
+  `FlowManager::Process(LifecycleContext&)`). Also supports injectable `RouteProbeFn` and `ClockFn` for deterministic
+  tests.
 *   `Flow`: Accumulates per-direction byte/packet counters (`Update()`), manages `ACTIVE` / `IDLE` / `CLOSED` transitions (`IsIdle()`, `HasTcpIdleTimeout()`, `HasUdpIdleTimeout()`), exposes `IfIndex()` / `SetIfIndex()`, and builds immutable `FlowSnapshot`s (`GetSnapshot()`).
 *   `FlowTable`: Thread-safe (`std::shared_mutex`) flow table assigning runtime `flow_id`s, resolving `ifindex == 0` upstream on first packet via `ResolveRoute()`, updating existing flows without re-querying routes once `ifindex != 0`, closing flows, and sweeping expired entries.
 *   `FlowManager` (`IContextProcessor`, `ILifecycleProcessor`): Owns `FlowTable` + `InterfaceResolver` so resolved `ifindex` values propagate immediately into both live IPC and persistence.
@@ -62,7 +77,11 @@ The NetScope C++17 daemon (`netscope-daemon/`) consists of the following CMake t
 *   `DnsResponseParser` / `SniParser`: Parsers extracting hostnames from passive DNS replies and TLS ClientHello SNI extensions.
 
 ### Packet Capture (`netscope-daemon/src/packet_capture`)
-*   `packet_monitor.bpf.c` / `BPFLoader`: Attaches `fentry`/`fexit` probes (`tcp_sendmsg`, `tcp_recvmsg`, `udp_sendmsg`, `udp_recvmsg`, `tcp_set_state`) and `tp_btf/sched_process_exit`.
+
+* `packet_monitor.bpf.c` / `BPFLoader`: Attaches `fentry`/`fexit` probes (`tcp_sendmsg`, `tcp_recvmsg`, `udp_sendmsg`,
+  `udp_recvmsg`, `udpv6_sendmsg`, `udpv6_recvmsg`, `tcp_set_state`) and `tp_btf/sched_process_exit`, including safe
+  `msg->msg_name` destination fallback for unconnected IPv4/IPv6 UDP sends and IPv6 loopback (`::1` /
+  `::ffff:127.0.0.0/8`) filtering.
     *   `read_sk_ifindex()` reads `sk->sk_dst_cache->dev->ifindex` and falls back to `sk->__sk_common.skc_bound_dev_if`.
     *   Packet probes emit events for **all** eligible sockets regardless of `tracked_pids`; `tracked_pids` gates `PROCESS_EXIT` emission (`trace_process_exit`).
 *   `HostnameLoader`: Attaches `hostname_capture.bpf.c` TC ingress/egress classifiers to active non-virtual interfaces for DNS/SNI capture (`LOG_INFO("TC attached to ...")`).
@@ -89,17 +108,33 @@ The NetScope C++17 daemon (`netscope-daemon/`) consists of the following CMake t
 *   `PersistenceService` (`IOrderedEventSubscriber`):
     *   Batches queued `SequencedEvent`s, persists via `BatchOverlay` rollback-safe transactions updating `app_state('committed_watermark')`, and accumulates both hourly and daily process/interface buckets live on every persisted batch (keeping `InterfaceResolver` safety fallback).
     *   `RunRetention()` purges closed flows, reconciles both `yesterdayStart` and `todayStart` (`hourlyRetentionDays >= 1`) daily rollups idempotently from hourly rows, and deletes orphaned closed processes only when unreferenced by `flows` and retained child rows.
+    * Exposes `GetMetrics()` (`PersistenceMetrics`: queue watermark/drops, committed batches, raw vs coalesced event
+      counts, batch retries, retention runs/failures).
 
 ### IPC (`netscope-daemon/src/ipc`)
 *   `WireProtocol` (`PROTOCOL_VERSION = 1`, `IPC_SCHEMA_VERSION = 4`):
     *   Frames: `DAEMON_HELLO` (41B payload including `is_admin`, `client_uid`, scoped `active_flow_count`), `CLIENT_HELLO`, `ACK` (includes `replay_end_seq` global window watermark), `ERR_VERSION`, `ERR_SEQ_TOO_OLD`, `FLOW_DELTA` (includes `process_start_time` + `uid_known`/`uid` on all change types and resolved `ifindex`), `PROCESS_EVENT` (includes `uid_known`/`uid`, cross-UID parent redaction for non-admin), `HEARTBEAT` (`m_processedSeq`), `RESYNC_REQUIRED`, `SNAPSHOT_REQ`/`SNAPSHOT_RESP`, `HISTORY_REQ`/`HISTORY_RESP` (`RPC_CHUNK_SOFT_LIMIT = 32 KiB`, `MAX_PENDING_RPC_BYTES = 16 MiB`), `RPC_ERROR`, `SHUTDOWN_FRAME`.
 *   `IpcMapper`: Adapter translating `SequencedEvent` variants and `query::SnapshotData` / `query::HistoryData` DTOs into bounded wire frames.
 *   `ReplayBuffer`: Bounded frame history (`16,384` entries / `4 MiB` max) storing UID attribution + optional redacted process frame variant per entry for fast per-client filtering and dual-bound `from_seq` validation.
-*   `IpcStreamServer` / `ClientConnection`: Non-blocking `epoll` UDS server (`0666` socket, `0755` dir, `MAX_CLIENTS = 64`, `MAX_CLIENTS_PER_UID = 16`), authenticates connections with `SO_PEERCRED` (`uid == 0` admin, non-root strictly isolated to `cred.uid`, fails closed on `uid == nullopt`), tracks `flow_id -> {startTime, uid}` (rebuilding from `FlowManager::GetSnapshot()` after queue overflow), paces chunked `SNAPSHOT_RESP`/`HISTORY_RESP` replies off a single bounded RPC worker thread via `EPOLLOUT`, and enforces `64 KiB` live / `16 MiB` RPC slow-client backpressure limits.
+* `IpcStreamServer` / `ClientConnection`: Non-blocking `epoll` UDS server (`0666` socket, `0755` dir,
+  `MAX_CLIENTS = 64`, `MAX_CLIENTS_PER_UID = 16`), authenticates connections with `SO_PEERCRED` (`uid == 0` admin,
+  non-root strictly isolated to `cred.uid`, fails closed on `uid == nullopt`), tracks `flow_id -> {startTime, uid}`
+  (rebuilding from `FlowManager::GetSnapshot()` after queue overflow), paces chunked `SNAPSHOT_RESP`/`HISTORY_RESP`
+  replies off a single bounded RPC worker thread via `EPOLLOUT`, enforces `2 MiB` live / `16 MiB` RPC slow-client
+  backpressure limits, and exposes `GetMetrics()` (`IpcServerMetrics`: queue watermarks, processed events, overflow
+  episodes, slow-client disconnects).
 
 ### Application (`netscope-daemon/src/application`) & Entrypoint (`netscope-daemon/app/netscope`)
-*   `NetscopeApplication`: Wires queues, capture, pipeline, lifecycle scheduler, hostname resolver, persistence, `SQLiteQueryProvider`, and IPC server; writes `RuntimeInfo` on `Start()` and drains capture -> raw queue -> lifecycle -> IPC (closing `m_queryProvider` after `m_ipcThread.join()`) -> persistence -> WAL checkpoint -> DB close on `Stop()`.
-*   `netscope-daemon/app/netscope/main.cpp`: Parses `--config`, normalizes `database_path`/`socket_path`/`log_file` to absolute paths before `Config::Initialize`, logs startup paths (`Database=`, `BPF=`, `HostnameBPF=`, `Log=`), and runs the `signalfd` + `eventfd` loop.
+
+* `NetscopeApplication`: Wires queues, capture, pipeline, lifecycle scheduler, hostname resolver, persistence,
+  `SQLiteQueryProvider`, and IPC server; writes `RuntimeInfo` on `Start()`, emits periodic/shutdown `Health summary`
+  diagnostics (`GetHealthSnapshot()`, capturing kernel/userspace drops before BPF unload), removes `runtime.toml` on
+  clean `Stop()`, and drains capture -> raw queue -> lifecycle -> IPC (closing `m_queryProvider` after
+  `m_ipcThread.join()`) -> persistence -> WAL checkpoint -> DB close.
+* `netscope-daemon/app/netscope/main.cpp`: Handles `ParseDaemonCliArgs` (`--help`, `--version`, `--config`) and
+  `ConfigLoader::LoadStrict`, normalizes `database_path`/`socket_path`/`log_file` to absolute paths before
+  `Config::Initialize`, logs startup paths (`Database=`, `BPF=`, `HostnameBPF=`, `Log=`), and runs the `signalfd` +
+  `eventfd` loop.
 
 ---
 

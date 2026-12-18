@@ -31,6 +31,15 @@ namespace netscope::ipc
 		bool isAdmin = false;
 	};
 
+	struct IpcServerMetrics
+	{
+		QueueMetrics queue{};
+		uint32_t activeClients = 0;
+		uint64_t totalEventsProcessed = 0;
+		uint64_t queueOverflows = 0;
+		uint64_t slowClientDisconnects = 0;
+	};
+
 	using LiveFlowsSnapshotFn = std::function<std::vector<flow::FlowSnapshot>()>;
 	using PeerCredResolverFn = std::function<std::optional<PeerCredentials>(int clientFd)>;
 
@@ -66,6 +75,7 @@ namespace netscope::ipc
 		uint64_t CurrentSeq() const;
 		void SetActiveFlowCount(uint32_t count);
 		uint32_t GetClientCount() const;
+		IpcServerMetrics GetMetrics() const;
 
 	private:
 		struct ProcessIdKey
@@ -122,6 +132,9 @@ namespace netscope::ipc
 		std::atomic<bool> m_wakeupPending{ false };
 		std::atomic<uint32_t> m_activeFlowCount{ 0 };
 		std::atomic<uint32_t> m_clientCount{ 0 };
+		std::atomic<uint64_t> m_totalEventsProcessed{ 0 };
+		std::atomic<uint64_t> m_queueOverflows{ 0 };
+		std::atomic<uint64_t> m_slowClientDisconnects{ 0 };
 
 		IpcMapper m_mapper;
 		ReplayBuffer m_replayBuffer;
@@ -161,7 +174,7 @@ namespace netscope::ipc
 		void CleanUp();
 
 		void AcceptNewClient();
-		void DisconnectClient(int fd, const char* reason);
+		void DisconnectClient(int fd, const char* reason, bool countSlowDisconnect = false);
 		void DisconnectAllClients(uint8_t resyncReason);
 
 		void HandleClientRead(int fd);

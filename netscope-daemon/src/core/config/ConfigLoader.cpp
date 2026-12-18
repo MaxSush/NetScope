@@ -290,6 +290,8 @@ namespace netscope
 				[&](int64_t v) { config.rawQueueCapacity = static_cast<size_t>(v); })) return err;
 			if (auto err = ReadIntField(tbl, "general", "shutdown_drain_timeout_ms", 1, kMaxInt64, strict, path,
 				[&](int64_t v) { config.shutdownDrainTimeout = Milliseconds(v); })) return err;
+			if (auto err = ReadIntField(tbl, "general", "health_log_interval_secs", 0, kMaxInt64, strict, path,
+				[&](int64_t v) { config.healthLogInterval = Seconds(v); })) return err;
 
 			// FLOW
 			if (auto err = ReadIntField(tbl, "flow", "idle_timeout_secs", 0, kMaxInt64, strict, path,

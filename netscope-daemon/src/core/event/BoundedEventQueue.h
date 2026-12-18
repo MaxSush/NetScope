@@ -3,9 +3,11 @@
 #include <algorithm>
 #include <condition_variable>
 #include <cstddef>
+#include <cstdint>
 #include <mutex>
 #include <optional>
 #include <queue>
+#include <utility>
 #include <time/TimeUtils.h>
 
 namespace netscope
@@ -16,6 +18,15 @@ namespace netscope
 		FULL,
 		TIMEOUT,
 		SHUTDOWN
+	};
+
+	struct QueueMetrics
+	{
+		size_t currentSize = 0;
+		size_t capacity = 0;
+		size_t highWatermark = 0;
+		uint64_t totalPushed = 0;
+		uint64_t totalDropped = 0;
 	};
 
 	template<typename T>
@@ -29,84 +40,22 @@ namespace netscope
 
 		QueuePushResult TryPush(const T& item)
 		{
-			{
-				std::lock_guard lock(m_mutex);
-				if (m_shutdown)
-				{
-					return QueuePushResult::SHUTDOWN;
-				}
-				if (m_queue.size() >= m_capacity)
-				{
-					return QueuePushResult::FULL;
-				}
-				m_queue.push(item);
-			}
-			m_notEmpty.notify_one();
-			return QueuePushResult::OK;
+			return TryPushImpl(item);
 		}
 
 		QueuePushResult TryPush(T&& item)
 		{
-			{
-				std::lock_guard lock(m_mutex);
-				if (m_shutdown)
-				{
-					return QueuePushResult::SHUTDOWN;
-				}
-				if (m_queue.size() >= m_capacity)
-				{
-					return QueuePushResult::FULL;
-				}
-				m_queue.push(std::move(item));
-			}
-			m_notEmpty.notify_one();
-			return QueuePushResult::OK;
+			return TryPushImpl(std::move(item));
 		}
 
 		QueuePushResult PushFor(const T& item, Milliseconds timeout)
 		{
-			{
-				std::unique_lock lock(m_mutex);
-				m_notFull.wait_for(lock, timeout, [this]()
-					{
-						return m_shutdown || m_queue.size() < m_capacity;
-					});
-
-				if (m_shutdown)
-				{
-					return QueuePushResult::SHUTDOWN;
-				}
-				if (m_queue.size() >= m_capacity)
-				{
-					return QueuePushResult::TIMEOUT;
-				}
-				m_queue.push(item);
-			}
-			m_notEmpty.notify_one();
-			return QueuePushResult::OK;
+			return PushForImpl(item, timeout);
 		}
 
 		QueuePushResult PushFor(T&& item, Milliseconds timeout)
 		{
-			{
-				std::unique_lock lock(m_mutex);
-				m_notFull.wait_for(lock, timeout, [this]()
-					{
-						return m_shutdown || m_queue.size() < m_capacity;
-					});
-
-				if (m_shutdown)
-				{
-					return QueuePushResult::SHUTDOWN;
-				}
-				if (m_queue.size() >= m_capacity)
-				{
-					return QueuePushResult::TIMEOUT;
-				}
-				m_queue.push(std::move(item));
-			}
-			m_notEmpty.notify_one();
-			return QueuePushResult::OK;
+			return PushForImpl(std::move(item), timeout);
 		}
 
 		// Returns std::nullopt ONLY when both shutdown AND empty (drain-on-shutdown)
@@ -203,12 +152,101 @@ namespace netscope
 
 		size_t Capacity() const { return m_capacity; }
 
+		size_t HighWatermark() const
+		{
+			std::lock_guard lock(m_mutex);
+			return m_highWatermark;
+		}
+
+		uint64_t TotalPushed() const
+		{
+			std::lock_guard lock(m_mutex);
+			return m_totalPushed;
+		}
+
+		uint64_t TotalDropped() const
+		{
+			std::lock_guard lock(m_mutex);
+			return m_totalDropped;
+		}
+
+		QueueMetrics GetMetrics() const
+		{
+			std::lock_guard lock(m_mutex);
+			return QueueMetrics{
+				m_queue.size(),
+				m_capacity,
+				m_highWatermark,
+				m_totalPushed,
+				m_totalDropped
+			};
+		}
+
 	private:
+		template<typename U>
+		QueuePushResult TryPushImpl(U&& item)
+		{
+			{
+				std::lock_guard lock(m_mutex);
+				if (m_shutdown)
+				{
+					return QueuePushResult::SHUTDOWN;
+				}
+				if (m_queue.size() >= m_capacity)
+				{
+					++m_totalDropped;
+					return QueuePushResult::FULL;
+				}
+				m_queue.push(std::forward<U>(item));
+				RecordPushLocked();
+			}
+			m_notEmpty.notify_one();
+			return QueuePushResult::OK;
+		}
+
+		template<typename U>
+		QueuePushResult PushForImpl(U&& item, Milliseconds timeout)
+		{
+			{
+				std::unique_lock lock(m_mutex);
+				m_notFull.wait_for(lock, timeout, [this]()
+					{
+						return m_shutdown || m_queue.size() < m_capacity;
+					});
+
+				if (m_shutdown)
+				{
+					return QueuePushResult::SHUTDOWN;
+				}
+				if (m_queue.size() >= m_capacity)
+				{
+					++m_totalDropped;
+					return QueuePushResult::TIMEOUT;
+				}
+				m_queue.push(std::forward<U>(item));
+				RecordPushLocked();
+			}
+			m_notEmpty.notify_one();
+			return QueuePushResult::OK;
+		}
+
+		void RecordPushLocked()
+		{
+			++m_totalPushed;
+			if (m_queue.size() > m_highWatermark)
+			{
+				m_highWatermark = m_queue.size();
+			}
+		}
+
 		std::queue<T> m_queue;
 		size_t m_capacity;
 		mutable std::mutex m_mutex;
 		std::condition_variable m_notEmpty;
 		std::condition_variable m_notFull;
 		bool m_shutdown = false;
+		size_t m_highWatermark = 0;
+		uint64_t m_totalPushed = 0;
+		uint64_t m_totalDropped = 0;
 	};
 }
