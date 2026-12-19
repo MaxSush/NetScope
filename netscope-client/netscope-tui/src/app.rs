@@ -328,38 +328,34 @@ impl App {
                 self.apply_history_result(Err(err));
                 return;
             }
-            ref other => {
-                match other {
-                    StreamEvent::DaemonConnected(hello) => {
-                        self.connected_uptime_anchor = Some((Instant::now(), hello.uptime_ms));
-                        if self.live_ipc_mode
-                            && matches!(
-                                self.history_status,
-                                HistoryLoadStatus::Idle
-                                    | HistoryLoadStatus::WaitingForDaemon
-                                    | HistoryLoadStatus::Error(_)
-                            )
-                        {
-                            self.history_status = HistoryLoadStatus::Loading;
-                            self.history_reload_pending = true;
-                        }
-                    }
-                    StreamEvent::StateReset => {
-                        self.connected_uptime_anchor = None;
-                        self.expanded.clear();
-                        self.seen_parents.clear();
-                        if self.frozen.is_none() {
-                            self.selected_process = None;
-                        }
-                    }
-                    StreamEvent::HealthChanged(health)
-                        if !matches!(health, ConnectionHealth::Live) =>
+            ref other => match other {
+                StreamEvent::DaemonConnected(hello) => {
+                    self.connected_uptime_anchor = Some((Instant::now(), hello.uptime_ms));
+                    if self.live_ipc_mode
+                        && matches!(
+                            self.history_status,
+                            HistoryLoadStatus::Idle
+                                | HistoryLoadStatus::WaitingForDaemon
+                                | HistoryLoadStatus::Error(_)
+                        )
                     {
-                        self.connected_uptime_anchor = None;
+                        self.history_status = HistoryLoadStatus::Loading;
+                        self.history_reload_pending = true;
                     }
-                    _ => {}
                 }
-            }
+                StreamEvent::StateReset => {
+                    self.connected_uptime_anchor = None;
+                    self.expanded.clear();
+                    self.seen_parents.clear();
+                    if self.frozen.is_none() {
+                        self.selected_process = None;
+                    }
+                }
+                StreamEvent::HealthChanged(health) if !matches!(health, ConnectionHealth::Live) => {
+                    self.connected_uptime_anchor = None;
+                }
+                _ => {}
+            },
         }
 
         self.state.apply_stream_event(event);
@@ -1455,17 +1451,19 @@ mod tests {
         assert_eq!(app.history_status, HistoryLoadStatus::WaitingForDaemon);
         assert!(!app.take_history_reload_request());
 
-        app.apply_stream_event(StreamEvent::DaemonConnected(netscope_core::ipc::DaemonHelloFrame {
-            instance_id: 9,
-            protocol_version: 1,
-            schema_version: 4,
-            daemon_pid: 123,
-            uptime_ms: 1000,
-            current_seq: 5,
-            active_flow_count: 1,
-            is_admin: false,
-            client_uid: 1000,
-        }));
+        app.apply_stream_event(StreamEvent::DaemonConnected(
+            netscope_core::ipc::DaemonHelloFrame {
+                instance_id: 9,
+                protocol_version: 1,
+                schema_version: 4,
+                daemon_pid: 123,
+                uptime_ms: 1000,
+                current_seq: 5,
+                active_flow_count: 1,
+                is_admin: false,
+                client_uid: 1000,
+            },
+        ));
         assert_eq!(app.history_status, HistoryLoadStatus::Loading);
         assert!(app.take_history_reload_request());
         assert!(!app.take_history_reload_request());

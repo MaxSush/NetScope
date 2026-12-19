@@ -2,8 +2,10 @@
 
 #include <cerrno>
 #include <cstdlib>
+#include <cstring>
 #include <fcntl.h>
 #include <filesystem>
+#include <logger/Logger.h>
 #include <sstream>
 #include <string_view>
 #include <sys/stat.h>
@@ -53,6 +55,7 @@ namespace netscope
 				fs::create_directories(parent, ec);
 				if (ec)
 				{
+					LOG_DEBUG("[core] Failed to create runtime info directory path='{}' error='{}'", parent.string(), ec.message());
 					return false;
 				}
 				if (!existedBefore)
@@ -73,13 +76,16 @@ namespace netscope
 				fileMode);
 			if (fd < 0)
 			{
+				LOG_DEBUG("[core] Failed to open runtime info temp file path='{}' error='{}'", tmpPath.string(), std::strerror(errno));
 				return false;
 			}
 
 			const bool writeOk = WriteAll(fd, payload);
+			const int writeErr = errno;
 			const bool closeOk = (::close(fd) == 0);
 			if (!writeOk || !closeOk)
 			{
+				LOG_DEBUG("[core] Failed to write runtime info temp file path='{}' error='{}'", tmpPath.string(), std::strerror(writeErr));
 				fs::remove(tmpPath, ec);
 				return false;
 			}
@@ -88,6 +94,7 @@ namespace netscope
 			fs::rename(tmpPath, targetPath, ec);
 			if (ec)
 			{
+				LOG_DEBUG("[core] Failed to rename runtime info file target='{}' error='{}'", targetPath.string(), ec.message());
 				fs::remove(tmpPath, ec);
 				return false;
 			}

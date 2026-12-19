@@ -1,5 +1,5 @@
 #include "SQLiteDatabase.h"
-#include "SQLiteDatabase.h"
+#include <logger/Logger.h>
 #include <sqlite3.h>
 
 namespace netscope::storage
@@ -28,6 +28,7 @@ namespace netscope::storage
 			return DatabaseResult::Failure(DatabaseStatus::FAILED, DatabaseError::OPEN_FAILED, "SQLiteDatabase::Open|DatabaseError::OPEN_FAILED|" + msg);
 		}
 
+		LOG_DEBUG("[storage] Opened SQLite database mode=rw path='{}'", path);
 		return DatabaseResult::Ok();
 	}
 
@@ -67,6 +68,7 @@ namespace netscope::storage
 			return res;
 		}
 
+		LOG_DEBUG("[storage] Opened SQLite database mode=ro path='{}'", path);
 		return DatabaseResult::Ok();
 	}
 
@@ -169,6 +171,8 @@ namespace netscope::storage
 				"WAL checkpoint incomplete (busy frames remaining)");
 		}
 
+		LOG_DEBUG("[storage] WAL checkpoint completed log_frames={} checkpointed_frames={}",
+			logFrames, checkpointedFrames);
 		return DatabaseResult::Ok();
 	}
 }

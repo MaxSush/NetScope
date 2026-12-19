@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <logger/Logger.h>
 #include <mutex>
 #include <set>
 #include <sstream>
@@ -145,49 +146,69 @@ namespace netscope::process
 		}
 
 		const int64_t exitTimeMs = ToUnixMilliseconds(System_Clock::now());
-		std::lock_guard lock(m_mutex);
-		for (const auto& [pid, expectedStart] : exitedPids)
+		size_t terminatedCount = 0;
 		{
-			auto it = m_cache.find(pid);
-			if (it == m_cache.end())
+			std::lock_guard lock(m_mutex);
+			for (const auto& [pid, expectedStart] : exitedPids)
 			{
-				continue;
-			}
-			auto& cached = it->second;
-			if (cached.state == ProcessState::TERMINATED ||
-				cached.state == ProcessState::IGNORED ||
-				cached.process.start_time != expectedStart)
-			{
-				continue;
-			}
+				auto it = m_cache.find(pid);
+				if (it == m_cache.end())
+				{
+					continue;
+				}
+				auto& cached = it->second;
+				if (cached.state == ProcessState::TERMINATED ||
+					cached.state == ProcessState::IGNORED ||
+					cached.process.start_time != expectedStart)
+				{
+					continue;
+				}
 
-			cached.state = ProcessState::TERMINATED;
-			cached.lastAccess = context.now;
-			cached.process.end_time = exitTimeMs;
-			if (cached.trackedInBpf)
-			{
-				// trace_process_exit may have already deleted the map entry; clear flag unconditionally.
-				m_tracker.UntrackPid(pid);
-				cached.trackedInBpf = false;
-			}
+				cached.state = ProcessState::TERMINATED;
+				cached.lastAccess = context.now;
+				cached.process.end_time = exitTimeMs;
+				if (cached.trackedInBpf)
+				{
+					// trace_process_exit may have already deleted the map entry; clear flag unconditionally.
+					m_tracker.UntrackPid(pid);
+					cached.trackedInBpf = false;
+				}
 
-			context.exitedProcess.push_back(ProcessResult{ std::ref(cached.process), ProcessChange::EXITED });
+				context.exitedProcess.push_back(ProcessResult{ std::ref(cached.process), ProcessChange::EXITED });
+				++terminatedCount;
+			}
+		}
+
+		if (terminatedCount > 0)
+		{
+			LOG_DEBUG("[process] Lifecycle sweep marked exited processes count={}", terminatedCount);
 		}
 	}
 
 	void ProcessManager::CleanUpExpired(Steady_TimePoint now)
 	{
-		std::lock_guard lock(m_mutex);
-		for (auto it = m_cache.begin(); it != m_cache.end();)
+		size_t evictedCount = 0;
+		size_t remainingCount = 0;
 		{
-			if ((it->second.state == ProcessState::TERMINATED || it->second.state == ProcessState::IGNORED) && it->second.CanEvict(now))
+			std::lock_guard lock(m_mutex);
+			for (auto it = m_cache.begin(); it != m_cache.end();)
 			{
-				it = m_cache.erase(it);
+				if ((it->second.state == ProcessState::TERMINATED || it->second.state == ProcessState::IGNORED) && it->second.CanEvict(now))
+				{
+					it = m_cache.erase(it);
+					++evictedCount;
+				}
+				else
+				{
+					++it;
+				}
 			}
-			else
-			{
-				++it;
-			}
+			remainingCount = m_cache.size();
+		}
+
+		if (evictedCount > 0)
+		{
+			LOG_DEBUG("[process] Evicted expired process entries count={} remaining={}", evictedCount, remainingCount);
 		}
 	}
 
@@ -521,32 +542,53 @@ namespace netscope::process
 		);
 		(void)inserted;
 
+		const auto& discovered = resIt->second.process;
+		const size_t ancestorCount = outNewlyDiscoveredAncestors ? outNewlyDiscoveredAncestors->size() : 0;
+		LOG_DEBUG("[process] Discovered process pid={} name='{}' parent_pid={} uid={} ancestors={} tracked_bpf={}",
+			discovered.pid,
+			discovered.name,
+			discovered.parent_pid,
+			discovered.uid.has_value() ? std::to_string(*discovered.uid) : std::string("none"),
+			ancestorCount,
+			tracked);
+
 		return ProcessResult{ std::ref(resIt->second.process), ProcessChange::STARTED };
 	}
 
 	void ProcessManager::SeedRecoveredProcesses(const std::vector<ProcessInfo>& recovered)
 	{
-		std::lock_guard lock(m_mutex);
-		const auto now = Steady_Clock::now();
-		const auto& ignored = Config::Get().ignoredProcesses;
-
-		for (const auto& proc : recovered)
+		size_t trackedCount = 0;
+		size_t ignoredCount = 0;
+		size_t alreadyCachedCount = 0;
 		{
-			if (m_cache.find(proc.pid) != m_cache.end())
-			{
-				continue;
-			}
+			std::lock_guard lock(m_mutex);
+			const auto now = Steady_Clock::now();
+			const auto& ignored = Config::Get().ignoredProcesses;
 
-			if (ignored.count(proc.name))
+			for (const auto& proc : recovered)
 			{
-				m_cache.emplace(proc.pid, CachedProcess{ proc, ProcessState::IGNORED, now, now, false });
-			}
-			else
-			{
-				const bool tracked = m_tracker.TrackPid(proc.pid);
-				m_cache.emplace(proc.pid, CachedProcess{ proc, ProcessState::RUNNING, now, now, tracked });
+				if (m_cache.find(proc.pid) != m_cache.end())
+				{
+					++alreadyCachedCount;
+					continue;
+				}
+
+				if (ignored.count(proc.name))
+				{
+					m_cache.emplace(proc.pid, CachedProcess{ proc, ProcessState::IGNORED, now, now, false });
+					++ignoredCount;
+				}
+				else
+				{
+					const bool tracked = m_tracker.TrackPid(proc.pid);
+					m_cache.emplace(proc.pid, CachedProcess{ proc, ProcessState::RUNNING, now, now, tracked });
+					++trackedCount;
+				}
 			}
 		}
+
+		LOG_DEBUG("[process] Seeded recovered processes total={} tracked={} ignored={} already_cached={}",
+			recovered.size(), trackedCount, ignoredCount, alreadyCachedCount);
 	}
 
 	bool ProcessManager::IsPidDirectory(const std::string& name)
@@ -773,6 +815,7 @@ namespace netscope::process
 		}
 
 		context.process = ProcessResult{ std::ref(it->second.process), ProcessChange::EXITED };
+		LOG_DEBUG("[process] Process exited pid={} name='{}'", pid, it->second.process.name);
 	}
 
 	uint64_t ProcessManager::GetBootTimeSeconds()
@@ -795,6 +838,10 @@ namespace netscope::process
 						}
 						break;
 					}
+				}
+				if (cachedBtime == 0)
+				{
+					LOG_WARN("[process] Failed to read system boot time (btime) from /proc/stat");
 				}
 			});
 		return cachedBtime;

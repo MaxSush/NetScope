@@ -9,8 +9,6 @@
 #include <atomic>
 #include <cstdint>
 
-#include "logger/Logger.h"
-
 
 namespace netscope
 {
@@ -34,6 +32,8 @@ namespace netscope
 		static void Clear();
 
 	private:
+		static void ReportCallbackException(const char* what);
+
 		struct Subscriber
 		{
 			SubscriptionID id;
@@ -111,11 +111,11 @@ namespace netscope
 			}
 			catch (const std::exception& e)
 			{
-				LOG_ERROR("Event callback exception: {}", e.what());
+				ReportCallbackException(e.what());
 			}
 			catch (...)
 			{
-				LOG_ERROR("Unknown event callback exception.");
+				ReportCallbackException(nullptr);
 			}
 		}
 	}

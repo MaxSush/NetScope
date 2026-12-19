@@ -1,239 +1,406 @@
+<div align="center">
+
 # NetScope
 
-> A high-performance Linux network monitoring daemon (`netscoped`) and Rust terminal client (`netscope-tui`) that attributes socket-level traffic, connections, hostnames, and process hierarchies using **eBPF**, **SQLite**, and Unix Domain Socket binary **IPC**.
+**High-performance Linux eBPF network monitoring daemon (`netscoped`) and interactive Rust terminal dashboard (
+`netscope-tui`)**
+
+[![OS](https://img.shields.io/badge/Ubuntu-24.04%20LTS-E95420?logo=ubuntu&logoColor=white)](https://ubuntu.com/)
+[![Kernel](https://img.shields.io/badge/Linux-eBPF%20%7C%20Ring%20Buffer-FCC624?logo=linux&logoColor=black)](#architecture)
+[![Daemon](https://img.shields.io/badge/Daemon-C%2B%2B17-00599C?logo=cplusplus&logoColor=white)](#build-from-source)
+[![Client](https://img.shields.io/badge/Client-Rust%20%7C%20ratatui-DEA584?logo=rust&logoColor=black)](#build-from-source)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+[![Release Target](https://img.shields.io/badge/Next%20Release-v0.1.0%20%E2%86%92%20v1.0.0-blue)](#implemented-capabilities--roadmap)
+
+[Overview](#overview) ·
+[Key Capabilities](#key-capabilities) ·
+[Security & Isolation](#security--isolation-model) ·
+[Architecture](#architecture) ·
+[Quick Start](#quick-start) ·
+[Build from Source](#build-from-source) ·
+[Benchmarks](#benchmarks--soak-verification) ·
+[Roadmap](#implemented-capabilities--roadmap)
+
+</div>
 
 ---
 
 ## Overview
 
-NetScope instruments socket traffic and hostname resolution directly inside the Linux kernel via **eBPF**, streams events into user space over lock-free kernel **Ring Buffers**, and coordinates per-process flow attribution through a bounded, multi-threaded C++17 architecture.
+NetScope instruments socket traffic and hostname resolution directly inside the Linux kernel using **eBPF**, streams
+telemetry to user space over lock-free kernel **Ring Buffers**, and coordinates per-process flow attribution through a
+bounded, multi-threaded **C++17 daemon (`netscoped`)**.
 
-`netscoped` runs headlessly as a background daemon—persisting process hierarchies, owner UIDs, flow history, and live hourly/daily bandwidth rollups to **SQLite (WAL mode, schema v5)** while enforcing per-user telemetry isolation (`SO_PEERCRED`) over a Unix Domain Socket (**IPC v4**, including chunked snapshot/history RPCs) and publishing active runtime paths to `/run/netscope/runtime.toml` (with user-private XDG fallbacks).
+`netscoped` runs headlessly as an unprivileged `systemd` service—persisting process hierarchies, owner UIDs, flow
+history, and hourly/daily bandwidth rollups to **SQLite (WAL mode)** while enforcing kernel-verified **per-user
+isolation (`SO_PEERCRED`)** over a **Unix Domain Socket** binary IPC stream.
 
-Terminal presentation is decoupled into the `netscope-client/` Cargo workspace:
-- **`netscope-core`**: Shared Rust library implementing binary IPC v4 framing + chunked RPCs, SQLite v5 WAL snapshots & history queries, runtime discovery, parent-child process tree aggregation, and monotonic rate/sparkline tracking.
-- **`netscope-tui`**: Interactive 4-tab `ratatui` terminal dashboard launched with zero required path flags
-  (`netscope-tui` or `cargo run -p netscope-tui`).
-- **`netscope-desktop`**: Planned Phase 5 desktop application (React + TypeScript + Tauri 2).
+Presentation and client logic are decoupled in the `netscope-client/` Cargo workspace:
 
----
-
-## Headless Daemon Preview (`sudo ./netscoped`)
-
-Background daemon logging structured runtime diagnostics to `stderr` and rotating log files (`logs/netscope.log`), maintaining the SQLite WAL database, and serving IPC streams over a Unix Domain Socket.
-
-![NetScope Headless Daemon Running](docs/screenshots/netscope-headless.png)
+- **`netscope-core`**: Reusable Rust library handling zero-flag runtime discovery, async binary IPC streaming with
+  replay/resync, read-only SQLite WAL snapshots and history queries, parent-child process tree aggregation, and
+  rate/sparkline tracking.
+- **`netscope-tui`**: Interactive 4-tab `ratatui` terminal monitor (`netscope-tui`) supporting live per-user or root
+  monitoring as well as offline database inspection.
+- **`netscope-desktop`** *(Planned)*: Native Linux desktop UI (React + TypeScript + Tauri 2) planned after the `v1.0.0`
+  Daemon + TUI stability release.
 
 ---
 
 ## Key Capabilities
 
-### `netscoped` (C++17 / eBPF Daemon)
-- **Zero-Overhead Kernel Telemetry (eBPF + `libbpf`)**
-    - Attaches to `tcp_sendmsg`, `tcp_recvmsg`, `udp_sendmsg`, `udp_recvmsg`, `udpv6_sendmsg`, `udpv6_recvmsg`,
-      `tcp_set_state`, and `sched_process_exit` (`packet_monitor.bpf.o`, including `msg->msg_name` unconnected UDP
-      destination fallback for IPv4/IPv6) alongside `tc` classifiers for passive DNS & TLS SNI extraction
-      (`hostname_capture.bpf.o`), with `skc_bound_dev_if` fallback on socket interface lookup.
-    - Tracks kernel ring-buffer drops (`ringbuf_drops` map), userspace queue overflows, queue high-watermarks, IPC
-      slow-client disconnects, and persistence batch/retention metrics via periodic and shutdown health summaries.
-- **Process Identity, Hierarchy & Flow Attribution**
-  - Resolves processes via `/proc/<pid>/stat` boot-time + ticks (`(pid, start_time)` in epoch milliseconds), preventing PID-reuse misattribution.
-  - Discovers same-executable `/proc` ancestor lineage (`parent_pid`, `parent_start_time`, up to 8 ancestor hops) with live start-time validation and lazy eBPF exit tracking for zero-socket ancestors.
-  - Resolves missing `ifindex == 0` flows (such as unconnected UDP/QUIC sockets with `NULL` `sk_dst_cache`) upstream in `flow::InterfaceResolver` before publishing to both IPC and persistence.
-- **Durable SQLite Persistence & Crash Recovery**
-  - Coalescing transaction batches (`RETRY_SAME_BATCH`), rollback-safe `BatchOverlay`, atomic `committed_watermark` + `instance_id` persistence, and live hourly **and** daily process/interface rollups reconciled idempotently during retention.
-  - Ordered migrations (`v1 → v5`), WAL checkpointing, UID ownership persistence, parent-preserving orphan cleanup, and startup crash recovery (`DAEMON_RESTARTED` + live process reseeding).
-- **Per-User Isolated Binary IPC Stream (`v4`) & Runtime Discovery**
-    - `epoll`-driven UDS server (`IpcStreamServer`) with `SO_PEERCRED` peer authentication (`uid == 0` sees whole-system
-      telemetry; non-root users see only their own UID's processes/flows/history), `ReplayBuffer` (`from_seq` validation
-      with `replay_end_seq` global watermarks), chunked `SNAPSHOT_RESP`/`HISTORY_RESP` RPCs off a bounded worker thread,
-      and `2 MiB` / `16 MiB` backpressure guards.
-  - Normalizes configured paths to absolute paths and writes atomic `runtime.toml` metadata (`/run/netscope/runtime.toml`, or `$XDG_RUNTIME_DIR`/`$XDG_STATE_HOME` user-private fallback—never `/tmp`).
+### Kernel Telemetry & Daemon (`netscoped`)
 
-### `netscope-tui` (Rust Client)
-- **Zero-Flag Startup, Per-User Scope & Offline Support**
-  - Auto-discovers socket and database paths from `netscoped`'s `runtime.toml` (falling back to `/etc/netscope/netscope-config.toml` -> `~/.config/netscope/netscope-config.toml`), bootstrapping snapshots and history over UDS IPC without requiring DB read access (with explicit `sudo` guidance if `--offline`/`--dump-db` hits `PermissionDenied`).
-- **4-Tab Terminal Dashboard (`ratatui`)**
-  - **`[1] Live Monitor`**: Header displays `System (root/admin)` vs `User (<name>/<uid>)` session scope, Live Upload/Download speed + 60s peak sparklines, expandable same-executable process tree (zero-flow processes hidden by default, toggle with `z`), and selected-process flow pane sorted by state (`ACTIVE -> IDLE -> CLOSED`) then total bytes.
-  - **`[2] Flows`**: Full searchable/sortable explorer across all visible flows.
-  - **`[3] Interfaces`**: Live per-interface TX/RX rates, flow state counts, and packet/byte totals (clearly labeled `attributed to this user` for non-admin sessions).
-  - **`[4] History`**: Closed flows & hourly/daily rollups loaded via UDS `HISTORY_REQ` (or SQLite v5 in `--offline` mode) with `[r]` refresh and admin-only restriction notice for host-wide interface rollups when non-root.
-  - Interactive `/` live filter, `d`/`Enter` process & flow detail modals, `p` freeze/pause snapshot, and `?` keybindings help overlay.
+- **Zero-Overhead Kernel Capture (`eBPF`):** Attaches `fentry/tcp_sendmsg`, `fexit/tcp_recvmsg`, `fentry/udp_sendmsg`,
+  `fexit/udp_recvmsg`, `fentry/udpv6_sendmsg`, `fexit/udpv6_recvmsg`, `fentry/tcp_set_state`, and
+  `tp_btf/sched_process_exit` probes to trace IPv4/IPv6 TCP and UDP traffic, connection closures, and process exits over
+  lock-free kernel ring buffers.
+- **Passive Hostname Visibility (`TC`):** Extracts DNS responses and TLS ClientHello SNI hostnames inline using
+  `SEC("tc")` ingress/egress Traffic Control classifiers, backed by a bounded LRU hostname cache and asynchronous
+  reverse-DNS resolution.
+- **Ordered Event Dispatch, Process Hierarchy & Dual Fan-Out**
+    - **Bounded Queue & Pipeline:** Drains kernel ring-buffer events through a bounded queue into a sequential
+      processing pipeline.
+    - **Process Identity & Hierarchy:** Keys processes by `(PID, start time)` to prevent PID-reuse misattribution,
+      resolves owner UIDs, and discovers bounded same-executable parent-child hierarchies (emitting parent discoveries
+      strictly before child flows).
+    - **Flow & Interface Resolution:** Tracks TCP/UDP flow lifecycles and resolves missing network interfaces upstream,
+      including unconnected UDP/QUIC sockets.
+    - **Serialized Coordinator (`seq`):** Assigns monotonic sequence numbers and fans the exact same ordered event
+      stream out to both **SQLite persistence** and **IPC streaming**.
+- **Sequence-Synced Persistence & Live IPC Resume**
+    - **Coalesced Storage & Crash Recovery:** Persists processes, owner UIDs, flows, and live hourly/daily rollups to
+      SQLite (WAL mode) using coalesced batch writes and restart recovery.
+    - **Watermark Bootstrap (`seq`):** On connect or reconnect, clients load the persisted snapshot and committed `seq`
+      watermark directly from SQLite (or via daemon snapshot RPC when unprivileged).
+    - **Gapless Replay & Live Streaming:** Clients send that `seq` to replay newer events from the daemon's in-memory
+      replay buffer, then continue receiving live runtime deltas over IPC with zero gaps or duplicates.
+    - **On-Demand History Queries:** Serves persisted closed flows and hourly/daily process and interface rollups over
+      IPC for historical inspection.
+- **Self-Monitoring Health Telemetry:** Tracks kernel ring-buffer drops, internal queue high-watermarks and overflows,
+  persistence batch retries, retention passes, and slow-client disconnects via periodic and shutdown health summaries.
+
+### Interactive Terminal Dashboard (`netscope-tui`)
+
+- **Zero-Flag Auto-Discovery & Offline Modes:** Automatically discovers active daemon socket and database locations on
+  launch without required path arguments, and also supports offline database browsing and CLI summary dumps.
+- **Live Monitor & Process Hierarchy (`[1] Live Monitor`):** Shows privilege scope (`System` vs `User`), live
+  upload/download speeds with 60-second peak sparklines, an expandable parent-child process tree (hiding zero-traffic
+  processes by default), and per-process flows sorted by active state and traffic volume.
+- **Flows, Interfaces & History Views (`[2]–[4]`):** Includes a searchable/sortable global flow explorer (`Flows`), live
+  per-NIC throughput and packet/byte counters (`Interfaces`), and closed flows plus hourly/daily bandwidth rollups
+  (`History`).
+- **Fast Triage Controls:** Offers `/` live search filtering, multi-column sorting, detailed process and flow inspector
+  modals, snapshot freeze/pause mode, and an on-demand help overlay.
+
+---
+
+## Security & Isolation Model
+
+NetScope is built around least-privilege telemetry collection and strict multi-user isolation:
+
+1. **Unprivileged Service Identity (`netscope:netscope`):**
+   When installed via `.deb` and managed by `systemd`, `netscoped` never runs as `root`. It executes as a dedicated
+   system account granted only the minimal Linux capabilities required for kernel capture and executable inspection
+   (`CAP_BPF`, `CAP_NET_ADMIN`, `CAP_PERFMON`, `CAP_SYS_RESOURCE`, `CAP_SYS_PTRACE`), reinforced with
+   `NoNewPrivileges=yes`, `ProtectSystem=strict`, `ProtectHome=yes`, and `PrivateTmp=yes`.
+2. **Kernel-Verified Per-User Isolation (`SO_PEERCRED`):**
+   Every local client connecting to the Unix Domain Socket is authenticated by kernel peer credentials:
+    - **`root` (`uid == 0`)** receives `System (root/admin)` visibility across all processes, flows, and host-wide
+      interface history.
+    - **Standard users (`uid != 0`)** receive `User (<name>/<uid>)` visibility scoped strictly to processes and flows
+      owned by their own UID, with cross-UID parent metadata redacted.
+3. **Private Storage & Fail-Closed Defaults:**
+   The SQLite database, WAL files, and daemon logs live inside `0700` / `0750` directories with `0600` file permissions
+   owned by `netscope:netscope`. Unprivileged users cannot read raw database files directly and instead bootstrap
+   snapshots and history safely over the authenticated IPC socket. Legacy or unattributed records with unknown UIDs fail
+   closed to admin-only visibility.
+4. **Atomic Runtime Discovery:**
+   Active runtime discovery metadata is written atomically (`O_NOFOLLOW`) to standard runtime directories (or
+   user-private XDG state/runtime fallbacks when run manually without root).
 
 ---
 
 ## Architecture
 
+```text
+=======================================================================================================================
+                                            LINUX KERNEL SPACE (eBPF)
+=======================================================================================================================
+  Socket & Process Probes                                    Traffic Control (TC) Packet Classifiers
+  ├─ fentry/tcp_sendmsg     ├─ fexit/tcp_recvmsg             ├─ SEC("tc") ingress (Passive DNS)
+  ├─ fentry/udp_sendmsg     ├─ fexit/udp_recvmsg             └─ SEC("tc") egress  (TLS SNI)
+  ├─ fentry/udpv6_sendmsg   ├─ fexit/udpv6_recvmsg                │
+  ├─ fentry/tcp_set_state   └─ tp_btf/sched_process_exit          ├─► Connection-to-SNI map
+  │                                                               └─► Ring Buffer (hostnames)
+  └─► Lock-free kernel Ring Buffer (network events)                            │
+      ├─► Exit-Tracked PID map                                                 │
+      ├─► Kernel-Drop counter map                                              │
+      └─► Ring Buffer (packet, close & exit stream)                            │
+                     │                                                         │
+=====================┴=========================================================┴=======================================
+                                     USER-SPACE DAEMON (netscoped, C++17)
+=====================┬=========================================================┬=======================================
+                     │                                                         │
+                     └────────────────────────────┐                            │
+                                                  ▼                            ▼
+                                    ┌───────────────────────────┐  ┌────────────────────────┐
+                                    │      Capture Runtime      │  │    Hostname Capture    │
+                                    │    (Non-Blocking Ring     │  │ (DNS & TLS SNI parser) │
+                                    │       Buffer Poller)      │  └───────────┬────────────┘
+                                    └─────────────┬─────────────┘              │
+                                                  ▼                            ▼
+   (drop & high-watermark           ┌───────────────────────────┐  ┌────────────────────────┐  ┌─────────────────┐
+    telemetry) ────────────────────►│    Bounded Event Queue    │  │        DnsCache        │  │  RdnsResolver   │
+                                    └─────────────┬─────────────┘  │ (bounded LRU cache:    │◄─│  (async rDNS    │
+                                                  ▼                │  IP -> domain)         │  │   fallback)     │
+   PID + start-time key             ┌───────────────────────────┐  └───────────┬────────────┘  └─────────────────┘
+   (anti-PID-reuse), owner UID      │    Processing Pipeline    │              │
+   & same-exe ancestor tree  ──────►│  1. Process Lineage       │              │
+   Per-socket counters, states      │     & UID Probe           │              │
+   & missing NIC lookup      ──────►│  2. Flow Engine &         │              │
+   (unconnected UDP/QUIC)           │     Route Lookup          │              │
+                                    └─────────────┬─────────────┘              │
+                                                  │                            │
+  ┌───────────────────────────┐                   ▼                            │
+  │    Periodic Lifecycle     │     ┌───────────────────────────────────┐      │
+  │  (idle/exit sweeps        ├────►│   Serialized Event Coordinator    │      │
+  │   & health logs)          │     │  • Single global event sequence   │      │
+  └───────────────────────────┘     │  • Emits parents strictly pre-flow│      │
+                                    └──────────┬──────────────┬─────────┘      │
+                                               │              │                │
+                                  ┌────────────┘              └────────┐       │
+                                  ▼                                    ▼       ▼
+                    ┌───────────────────────────────────┐  ┌─────────────────────────────────────┐
+                    │        Persistence Engine         │  │       Binary IPC Server (v4)        │
+                    │ • Coalesced batch writes          │  │ • epoll Unix Domain Socket          │
+                    │ • Rollback-safe retry logic       │  │ • SO_PEERCRED per-UID isolation     │
+                    │ • Live hourly & daily rollups     │  │ • Bounded replay buffer             │
+                    │ • Schema v5 & data retention      │  │ • Chunked snapshot/history RPCs     │
+                    └────────────────────┬──────────────┘  │ • Slow-client backpressure guard    │
+                                         │                 └───────▲─────────────────────┬───────┘
+                                         │                         │ Read-only WAL query │
+                                         │          ┌──────────────┘                     │
+        (Daemon Startup)                 ▼          │                                    ▼
+  ┌───────────────────────────────┐ ┌───────────────┴──────────┐               ┌────────────────────┐
+  │     Runtime Metadata File     │ │    SQLite WAL (0600)     │               │ Shared Unix Socket │
+  │     Auto-discovery (0644)     │ │        private DB;       │               │ (0666, SO_PEERCRED │
+  │ paths for UI; removed on stop │ │      netscope-owned      │               │ enforces UID scope)│
+  └───────────────▲───────────────┘ └───────────────▲──────────┘               └─────────▲──────────┘
+                  │                                 │                                    │
+                  └─────────────────────────────────┴────────────────┬───────────────────┘
+                                                                     │
+=====================================================================┴=================================================
+                                    RUST CLIENT WORKSPACE (netscope-client/)
+===========================================================┬===========================================================
+                                                           │
+                        ┌──────────────────────────────────▼──────────────────────────────────┐
+                        │                            netscope-core                            │
+                        │  • Zero-flag daemon & runtime discovery                             │
+                        │  • Async binary IPC client (auto-reconnect & resync)                │
+                        │  • Read-only SQLite v5 WAL snapshot & history reader                │
+                        │  • Process hierarchy builder & 60s rate/sparklines                  │
+                        └──────────────────────────────────┬──────────────────────────────────┘
+                                                           │
+                                          ┌────────────────┴────────────────┐
+                                          ▼                                 ▼
+                                 netscope-tui (✅)                 netscope-desktop (⏳)
+                               4-tab ratatui monitor             Planned Tauri 2 + React UI
+=======================================================================================================================
+  Control & Ops: ConfigLoader (strict TOML) + Rotating Logs + Startup Recovery (live /proc reseed) +
+                 signalfd (SIGINT/SIGTERM) + eventfd (unhealthy escalation) ──► Ordered drain & stop
+
 ```
-=====================================================================================================
-                                      LINUX KERNEL SPACE (eBPF)
-=====================================================================================================
-  packet_monitor.bpf.o                                       hostname_capture.bpf.o
-  ├─ fentry/tcp_sendmsg   ├─ fexit/tcp_recvmsg               ├─ SEC("tc") Passive DNS Response Parser
-  ├─ fentry/udp_sendmsg   ├─ fexit/udp_recvmsg               └─ SEC("tc") TLS ClientHello SNI Parser
-  ├─ fentry/tcp_set_state └─ tp_btf/sched_process_exit             │
-  │                                                                ├─► Map: tls_connections
-  ├─► Map: tracked_pids   ├─► Map: ringbuf_drops                   └─► RingBuf: hostname_events
-  └─► RingBuf: events                                                      │
-          │                                                                │
-==========│================================================================│=========================
-          ▼                        USER SPACE DAEMON (netscoped, C++17)    ▼
-  ┌───────────────────┐                                          ┌────────────────────┐
-  │  CaptureRuntime   │  non-blocking TryPush()                  │   HostnameLoader   │
-  │   (BPFLoader)     ├─────────────────────────┐                │    (ringbuf poll)  │
-  └─────────▲─────────┘                         ▼                └─────────┬──────────┘
-            │ TrackPid / UntrackPid     ┌───────────────────────┐          │
-            │                           │ BoundedEventQueue     │          ▼
-            │                           │   <NetworkEvent>      │    ┌───────────┐   ┌──────────────┐
-            │                           └───────────┬───────────┘    │  DnsCache │◄──┤ RdnsResolver │
-            │                                       ▼                │   (LRU)   │   │ (async rDNS) │
-            │                           ┌───────────────────────┐    └─────┬─────┘   └──────────────┘
-            │                           │   PacketDispatcher    │          │
-            │                           └───────────┬───────────┘          │
-            │                                       ▼                      │
-            │                           ┌───────────────────────┐          │
-            │                           │  ProcessingPipeline   │          │
-            ├───────────────────────────┤  1. ProcessManager    │          │
-            │                           │  2. FlowManager       │          │
-            │                           │     + InterfaceRes.   │          │
-            │                           └───────────┬───────────┘          │
-            │                                       │                      │
-  ┌─────────┴─────────┐                             ▼                      │
-  │LifecycleScheduler ├────────────────►┌───────────────────────┐          │
-  │ (Idle / Exits /   │                 │  NetworkCoordinator   │          │
-  │  Shutdown hook)   │                 │  (m_publishMutex +    │          │
-  └───────────────────┘                 │   monotonic seq >= 1) │          │
-                                        └─────┬───────────┬─────┘          │
-                                              │           │                │
-            ┌─────────────────────────────────┘           └────────────┐   │
-            ▼                                                          ▼   ▼
-  ┌─────────────────────────────────────────┐            ┌───────────────────────────┐
-  │           PersistenceService            │            │      IpcStreamServer      │
-  │  • Batch Optimize() + Retry + Overlay   │            │  • SO_PEERCRED + Per-UID  │
-  │  • Atomic committed_watermark           │            │  • ReplayBuffer (16K/4MB) │
-  │  • Live Hourly & Daily Rollups          │            │  • Chunked Snapshot/Hist  │
-  │  • SchemaManager (v1 → v5) + Retention  │            │  • epoll multi-client I/O │
-  └─────────┬──────────────▲────────────────┘            └─────────────▲──────┬──────┘
-            │              │ SQLiteQueryProvider                       │      │
-            │              │ (RO WAL via ITelemetryQueryProvider)      │      │
-            ▼              └───────────────────────────┐               │      │
-   ┌─────────────────┐   ┌───────────────────────┐     └───────────────┘      ▼
-   │ SQLite DB (WAL) │   │ /run/netscope/        │                   ┌─────────────────────┐
-   │netscope.db(0600)│   │   runtime.toml (0644) │                   │  Unix Domain Socket │
-   └────────▲────────┘   └──────────▲────────────┘                   │  netscope.sock(0666)│
-            │                       │                                └──────────▲──────────┘
-            │                       │                                           │
-============│=======================│===========================================│===========
-            └───────────────────────┼───────────────────────────────────────────┘
-                                    │
-                       RUST CLIENT WORKSPACE (netscope-client/)
-                    ┌───────────────┴────────────────────────────────┐
-                    │  netscope-core (Discovery, IPC v4 RPC, WAL v5, │
-                    │                 Tree, Rates, InterfaceRes.)    │
-                    └───────────────────────┬────────────────────────┘
-                                              │
-                          ┌───────────────────┴───────────────────┐
-                          ▼                                       ▼
-                 netscope-tui (Phase 3 ✅)             netscope-desktop (Phase 5 ⏳)
-
-  [Control Loop: netscope-daemon/app/netscope/main.cpp]
-  signalfd (SIGINT / SIGTERM) + eventfd (unhealthy escalation) ──► Ordered NetscopeApplication::Stop()
-=====================================================================================================
-```
 
 ---
 
-## Project Evolution & Roadmap
+## Quick Start
 
-| Phase       | Milestone                                                          | Scope & Highlights                                                                                                                                                                                                                                                                          | Status      |
-|-------------|--------------------------------------------------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|-------------|
-| **Phase 0** | **Core Capture & Flow Engine**                                     | Built `packet_monitor` & `hostname_capture` eBPF programs, ring-buffer ingestion, `/proc` PID resolution, and `FlowTable` tracking.                                                                                                                                                         | ✅ Complete |
-| **Phase 1** | **Ordered Events, SQLite & IPC Daemon**                            | Introduced `NetworkCoordinator` monotonic sequencing, SQLite WAL persistence, `DnsCache` + `RdnsResolver`, interface rollups, and `epoll` `IpcStreamServer` + `ReplayBuffer`.                                                                                                               | ✅ Complete |
-| **Phase 2** | **Daemon Hardening & Crash Recovery**                              | Retry state machine + rollback-safe `BatchOverlay`, `v1 → v5` migrations, epoch-ms PID-reuse resistance, ancestor lineage, crash recovery (`DAEMON_RESTARTED`), `signalfd`/`eventfd`, TOML config, rotating logs.                                                                           | ✅ Complete |
-| **Phase 3** | **Rust Core & Terminal UI (`netscope-core` + `netscope-tui`)**     | Implemented IPC v4 codec & chunked RPC, read-only SQLite v5 snapshot & history queries, `SO_PEERCRED` per-user isolation, async Tokio reconnect/replay/RPC client, hierarchy & rate engine, 4-tab `ratatui` TUI, and `runtime.toml` auto-discovery.                                         | ✅ Complete |
-| **Phase 4** | **Production Hardening, `systemd`, `.deb` Packaging & Benchmarks** | Added `linux-release` preset, CLI/strict-config/IPv6-UDP/`InterfaceResolver` TTL hardening, verified unprivileged `netscope:netscope` `systemd` unit, validated `.deb` package (`conffiles`, `deb-systemd-*`), and passed `5.10 Gbps` zero-drop / `9.79 Gbps` 120s soak + daemon/TUI tests. | ✅ Complete |
-| **Phase 5** | **Desktop Dashboard UI (React + TypeScript + Tauri 2)**            | `netscope-desktop` consuming `netscope-core` models, IPC stream, and SQLite rollups with React + Zustand UI and system tray.                                                                                                                                                                | ⏳ Next     |
+> **Platform Compatibility:** Currently verified on **Ubuntu 24.04 LTS (`x86_64`)** on a Linux kernel with BTF
+> (`/sys/kernel/btf/vmlinux`) and eBPF Ring Buffer support. Support for major Debian-based Linux distributions is planned
+> ahead of the **`v0.1.0`** GitHub Release, followed by full Daemon + TUI stability hardening for **`v1.0.0`**.
 
----
+### 1. Download & Install the `.deb` Release
 
-## Requirements
-
-- **OS:** Linux kernel with BTF / eBPF Ring Buffer support (developed on Ubuntu 24.04 LTS)
-- **Daemon Toolchain:** C++17 compiler (`g++` / `clang++`), `clang` (BPF target), `cmake` (≥ 3.10), `ninja`, `libbpf`, `sqlite3`, `fmt`, `spdlog`, `tomlplusplus`, kernel BTF (`vmlinux.h`)
-- **Client Toolchain:** Rust toolchain (`rustup` / `cargo`, Rust 2024 edition)
-
----
-
-## Build & Usage
-
-### 1. Build & Run `netscoped` (`netscope-daemon/`)
+Download `netscope_0.1.0_amd64.deb` from [GitHub Releases](https://github.com/MaxSush/NetScope/releases), then install
+and check the service:
 
 ```bash
-cd netscope-daemon
+sudo apt update
+sudo apt install -y ./netscope_0.1.0_amd64.deb
+sudo systemctl status netscoped.service   # uses /etc/netscope/netscope-config.toml (start service if inactive)
+```
+
+### 2. Launch the Terminal UI
+
+```bash
+# Monitor only your current user's traffic (enforced via SO_PEERCRED)
+netscope-tui
+
+# Monitor another user's traffic (runs under that user's UID & HOME)
+sudo -Hu <username> netscope-tui
+
+# Monitor whole-system traffic across all users & host-wide interface history
+sudo netscope-tui
+```
+
+---
+
+## Build from Source
+
+For source compiling of `netscoped` and `netscope-tui` locally:
+
+### 1. Install Build Prerequisites (Ubuntu 24.04 LTS)
+
+- **Daemon C++17 & eBPF Build Dependencies:**
+  ```bash
+  sudo apt update && sudo apt install -y \
+    build-essential cmake ninja-build pkg-config \
+    clang llvm bpftool libbpf-dev libelf-dev zlib1g-dev \
+    libsqlite3-dev libfmt-dev libspdlog-dev
+  ```
+
+- **Rust Toolchain Requirement:** Requires **Rust 2024 edition (`rustc >= 1.85`)** and `cargo` to compile
+  `netscope-core` and `netscope-tui`. Download and install Rust from the
+  official [Rust installation page](https://www.rust-lang.org/tools/install).
+
+### 2. Build, Test & Run `netscoped` (`netscope-daemon/`)
+
+```bash
+git clone https://github.com/MaxSush/NetScope.git
+cd NetScope/netscope-daemon
+
 cmake --preset linux-release   # or linux-debug
 cmake --build --preset linux-release -j"$(nproc)"
 ctest --preset linux-release --output-on-failure
 ```
 
-Root privileges (or `CAP_BPF`, `CAP_NET_ADMIN`, `CAP_PERFMON`, `CAP_SYS_RESOURCE`, `CAP_SYS_PTRACE`) are required to attach eBPF probes and inspect cross-user `/proc/<pid>` metadata:
+`vmlinux.h` is generated automatically via `bpftool` from `/sys/kernel/btf/vmlinux` during the build, and
+`netscope-config.dev.toml` is staged next to `netscoped`:
 
 ```bash
-cd netscope-daemon/out/build/linux-release/app/netscope
-sudo ./netscoped --config netscope.dev.toml
+cd out/build/linux-release/app/netscope
+# pass --config to run with local dev paths instead
+sudo ./netscoped --config netscope-config.dev.toml
 ```
 
-On startup, `netscoped` resolves relative DB/socket/log paths to absolute paths and publishes `runtime.toml` to
-`/run/netscope/runtime.toml` (falling back to `$XDG_RUNTIME_DIR/netscope/runtime.toml` or `$XDG_STATE_HOME`/
-`~/.local/state/netscope/runtime.toml` if unprivileged), removing it on clean shutdown.
-
-### 2. Test & Run `netscope-tui` (`netscope-client/`)
+### 3. Build, Test, Lint & Run `netscope-tui` (`netscope-client/`)
 
 ```bash
+# From the repository root (NetScope/)
 cd netscope-client
 cargo test --workspace
-cargo clippy --workspace --all-targets
+cargo clippy --workspace --all-targets -- -D warnings
 
-# Launch live terminal monitor (auto-discovers socket & DB from runtime.toml)
+# Launch live terminal monitor (auto-discovers socket & DB)
 cargo run -p netscope-tui
-
-# Optional modes (require read access to netscope.db; use sudo with root-only 0600 DB):
-sudo target/debug/netscope-tui --offline      # Browse persisted SQLite snapshot & history without IPC
-sudo target/debug/netscope-tui --dump-db      # Print SQLite snapshot & rollup summary and exit
-cargo run -p netscope-tui -- --refresh-ms 250
 ```
 
-TUI diagnostic logs are written automatically to `~/.local/state/netscope/netscope-tui.log` (or `$XDG_STATE_HOME/netscope/netscope-tui.log`).
-
-### 3. Build & Install Debian Package (`.deb`)
+### 4. Build a `.deb` Package Locally (Optional)
 
 ```bash
 ./packaging/build-deb.sh
-sudo apt install -y ./dist/netscope_0.1.0_amd64.deb
-sudo systemctl status netscoped.service
 ```
 
-The package installs `/usr/bin/netscoped`, `/usr/bin/netscope-tui`, `/usr/lib/netscope/*.bpf.o`,
-`/usr/lib/systemd/system/netscoped.service` (running as least-privilege `netscope:netscope`), and
-`/etc/netscope/netscope-config.toml` (registered in `conffiles` so local edits survive upgrades).
+---
 
-### 4. Throughput Benchmark & Soak Verification
+## Tested Dependency Versions
 
-```bash
-sudo ./netscope-daemon/scripts/benchmark-soak.sh --duration 20
-# Extended soak test (exercises periodic health summaries and retention runs):
-sudo ./netscope-daemon/scripts/benchmark-soak.sh --duration 120
-```
+Verified on **Ubuntu 24.04 LTS (`x86_64`)**:
 
-Verified on Ubuntu 24.04 VM (`netns`/`veth` synthetic load + fast/slow UDS clients):
+| Component                  | Dependency / Package                       | Tested Version / Source                                                                                                                                                                        |
+|----------------------------|--------------------------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| **Target OS**              | Ubuntu Desktop/Server                      | `24.04 LTS (x86_64)` (BTF kernel required)                                                                                                                                                     |
+| **C / C++ Compiler**       | GCC / G++ (`C++17`)                        | `13.3.0`                                                                                                                                                                                       |
+| **Build System**           | CMake / Ninja                              | `CMake 3.28.3`, `Ninja` (Ubuntu 24.04 LTS)                                                                                                                                                     |
+| **eBPF & Kernel**          | `libbpf` / `clang` / `llvm` / `bpftool`    | `libbpf 1.3.0`; `clang`, `llvm`, `bpftool` (Ubuntu 24.04 LTS)                                                                                                                                  |
+| **System C++ Libraries**   | `SQLite3`, `fmt`, `spdlog`                 | `SQLite3 3.45.1`; `fmt` & `spdlog` (Ubuntu 24.04 LTS)                                                                                                                                          |
+| **CMake FetchContent**     | `tomlplusplus`, `GoogleTest`               | `tomlplusplus v3.4.0`, `GoogleTest v1.14.0`                                                                                                                                                    |
+| **Rust Toolchain**         | `rustc` / `cargo`                          | Rust `2024` edition (`rustc >= 1.85`)                                                                                                                                                          |
+| **Rust Core & TUI Crates** | `netscope-client` workspace (`Cargo.lock`) | `ratatui 0.29.0`, `tokio 1.54.2`, `rusqlite 0.32.1`, `crossterm 0.28.1`, `clap 4.6.10`, `serde 1.0.230`, `toml 0.8.23`, `thiserror 2.0.21`, `futures 0.3.34`, `libc 0.2.191`, `tracing 0.1.45` |
 
-- **20s Throughput Run (`5.10 Gbps`):** `ringbuf_drops=0`, `userspace_drops=0`, **418,876** monotonic IPC frames
-  (`Slow Client Dropped: True`, `HISTORY_REQ RPC OK: True`), **103x** SQLite write coalescing (`419,589 → 4,073`),
-  **`30.54 MiB`** Peak RSS, **`3.95 MiB`** Max WAL.
-- **120s Extended Soak (`9.79 Gbps` / `146.8 GB`):** **4,415,384** monotonic IPC frames (`overflows=0`,
-  `slow_disconnects=1`, `Resyncs: 0`, `HISTORY_REQ RPC OK: True`), **112x** SQLite write coalescing
-  (`4,415,800 → 39,312`, `retries=0`, `retention=5/0`), **`65.1 MiB`** Peak RSS, **`4.01 MiB`** Max WAL. *(Under
-  sustained ~9.8 Gbps VM CPU saturation, capture absorbed `4.41M` events with `167,273` kernel ringbuf drops / `177,228`
-  raw queue drops.)*
+---
+
+## Guide: Configuration, CLI & Keybindings
+
+### Discovery & File Locations
+
+- **Daemon config priority:** `/etc/netscope/netscope-config.toml` -> `$XDG_CONFIG_HOME` /
+  `~/.config/netscope/netscope-config.toml` -> `--config <path>` (strict fail-fast validation on malformed or missing
+  overrides).
+- **Runtime discovery:** `netscoped` publishes active paths to `/run/netscope/runtime.toml` (or `$XDG_RUNTIME_DIR` /
+  `$XDG_STATE_HOME` fallback when unprivileged) and removes it on clean shutdown.
+- **Logs:** Daemon logs write to `/var/log/netscope/netscope.log` under `systemd` (configurable via
+  `[general].log_file`); TUI logs write to `$XDG_STATE_HOME/netscope/netscope-tui.log`
+  (`~/.local/state/netscope/netscope-tui.log`).
+
+### CLI Flags
+
+| Binary         | Flag                           | Description                                                                                             |
+|----------------|--------------------------------|---------------------------------------------------------------------------------------------------------|
+| `netscoped`    | `--config <path>`              | Load an explicit TOML configuration file (fails fast if missing or invalid)                             |
+| `netscoped`    | `-v, --version` / `-h, --help` | Print version or usage information                                                                      |
+| `netscope-tui` | `--refresh-ms <100..10000>`    | UI & rate calculation tick interval in milliseconds (default: `500`)                                    |
+| `netscope-tui` | `--offline`                    | Browse persisted SQLite snapshots and history without connecting to IPC *(requires DB read permission)* |
+| `netscope-tui` | `--dump-db`                    | Print a persisted SQLite snapshot + rollup summary and exit *(requires DB read permission)*             |
+| `netscope-tui` | `-V, --version` / `-h, --help` | Print version or usage information                                                                      |
+
+### Interactive TUI Keybindings
+
+| Key                               | Action                                                                                                |
+|-----------------------------------|-------------------------------------------------------------------------------------------------------|
+| `1` / `2` / `3` / `4`             | Switch between **Live Monitor**, **Flows**, **Interfaces**, and **History** tabs                      |
+| `Tab` / `Shift+Tab`               | Toggle Processes ↔ Flows focus (`Live`), or cycle History sub-views                                   |
+| `←` `→` or `[` `]`                | Switch History sub-views (`Closed Flows`, `Proc Hourly`, `Proc Daily`, `Iface Hourly`, `Iface Daily`) |
+| `↑` `↓` / `j` `k` / `PgUp` `PgDn` | Navigate rows                                                                                         |
+| `Enter` / `Space`                 | Expand or collapse selected parent process (`Live`), or inspect selected item                         |
+| `e` / `c`                         | Expand all / collapse all parent processes                                                            |
+| `/`                               | Live search filter (`Enter` keeps filter, `Esc` clears)                                               |
+| `s` / `S`                         | Cycle sort column / reverse sort direction                                                            |
+| `d` (or `Enter` on flow)          | Open Process or Flow detail modal                                                                     |
+| `p`                               | Pause / freeze UI snapshot while IPC continues buffering in the background                            |
+| `z`                               | Toggle visibility of processes with zero flows/bytes                                                  |
+| `r`                               | Refresh History data                                                                                  |
+| `?` / `Esc` / `q`                 | Toggle help overlay / close modal or clear filter / quit                                              |
+
+---
+
+## Benchmarks & Soak Verification
+
+Validated on an **Ubuntu 24.04 LTS VM** inside an isolated `veth` network namespace running concurrent TCP streams,
+high-churn UDP flows, and competing fast vs. deliberately stalled Unix socket clients:
+
+| Metric                                   | 20s Throughput & Backpressure Run               | 120s Sustained Soak & Retention Run                                |
+|------------------------------------------|-------------------------------------------------|--------------------------------------------------------------------|
+| **Aggregate Throughput**                 | **`5.10 Gbps`**                                 | **`9.79 Gbps`** (`146.8 GB` transferred)                           |
+| **Monotonic IPC Frames Streamed**        | `418,876`                                       | `4,415,384`                                                        |
+| **Kernel Ring-Buffer Drops**             | **`0`**                                         | `167,273` *(under sustained ~9.8 Gbps VM CPU saturation)*          |
+| **Userspace Drops / IPC Overflows**      | **`0`** across all queues                       | **`0` IPC overflows** (`177,228` raw queue drops under saturation) |
+| **Fast-Client Resyncs Required**         | **`0`**                                         | **`0`**                                                            |
+| **Slow-Client Isolation**                | `1` slow client dropped; fast client unaffected | `1` slow client dropped; fast client unaffected                    |
+| **Live History RPC (`HISTORY_REQ`)**     | Passed                                          | Passed                                                             |
+| **SQLite Write Coalescing**              | **`103x`** (`419,589 → 4,073` persisted)        | **`112x`** (`4,415,800 → 39,312` persisted, `0` retries)           |
+| **Periodic Retention Passes / Failures** | `—`                                             | `5` runs / **`0` failures**                                        |
+| **Peak Daemon Memory (RSS)**             | **`30.54 MiB`**                                 | **`65.1 MiB`**                                                     |
+| **Max SQLite WAL Size**                  | **`3.95 MiB`**                                  | **`4.01 MiB`**                                                     |
+
+**What this validates:**
+
+- Zero-drop kernel-to-IPC-to-SQLite capture and persistence at `5.10 Gbps`.
+- Effective event coalescing (`103x`–`112x`) keeping SQLite WAL size under `~4 MiB` and daemon memory bounded
+  (`30.5–65.1 MiB`).
+- Clean slow-client isolation without stalling or breaking sequence monotonicity for healthy TUI clients.
+
+---
+
+## Implemented Capabilities & Roadmap
+
+| Milestone                            | Scope & Deliverables                                                                                                                                                                  | Status                     |
+|--------------------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|----------------------------|
+| **Core Daemon & TUI (Ubuntu 24.04)** | eBPF capture (`netscoped`), SQLite v5 WAL + rollups, `SO_PEERCRED` binary IPC v4, `netscope-core`, 4-tab `netscope-tui`, `systemd` unit, `.deb` packaging, and load/soak verification | ✅ Verified (Ubuntu 24.04) |
+| **`v0.1.0` Pre-Release**             | Expand packaging and compatibility testing across major Debian-based Linux distributions and publish `v0.1.0` `.deb` release artifacts                                                | 🔄 Next                    |
+| **`v1.0.0` Stable Release**          | Extended stability validation and hardening across **Daemon + TUI** (`netscoped` + `netscope-tui`) for production-ready `v1.0.0`                                                      | ⏳ Planned                 |
+| **`netscope-desktop`**               | Native Linux desktop UI (**React + TypeScript + Tauri 2**) reusing `netscope-core`                                                                                                    | ⏳ Future                  |
 
 ---
 
@@ -241,39 +408,32 @@ Verified on Ubuntu 24.04 VM (`netns`/`veth` synthetic load + fast/slow UDS clien
 
 ```text
 NetScope/
-├── docs/                          # CODEMAP.md, STATE.md, screenshots & phased plans
-├── packaging/                     # build-deb.sh & debian/{conffiles,postinst,prerm,postrm}
+├── LICENSE                        # MIT License
+├── docs/                          # Architecture CODEMAP.md & STATE.md
+├── packaging/                     # Debian .deb builder & maintainer scripts
 ├── netscope-daemon/               # C++17 / eBPF headless daemon
-│   ├── app/netscope/              # netscoped entry point (CLI, strict config, signalfd/eventfd loop)
-│   ├── scripts/                   # netscope-config.toml, netscope.dev.toml, netscoped.service, benchmark-soak.sh
-│   ├── tests/                     # GoogleTest unit, hardening, IPC, and Phase 4 telemetry/load tests
+│   ├── app/netscope/              # netscoped CLI entry point & signal/event loop
+│   ├── scripts/                   # Config templates, systemd unit & benchmark harness
+│   ├── tests/                     # GoogleTest unit, hardening, IPC & telemetry tests
 │   └── src/
-│       ├── application/           # NetscopeApplication lifecycle orchestration, health logs & ordered shutdown
-│       ├── core/                  # CliOptions, ConfigLoader, RuntimeInfo, BoundedEventQueue (metrics), Logger
-│       ├── flow/                  # FlowManager, FlowTable, Flow, thread-safe InterfaceResolver (+ TTL refresh)
-│       ├── hostname/              # Passive DNS/TLS SNI parsers, LRU DnsCache, RdnsResolver
-│       ├── ipc/                   # WireProtocol (IPC v4), IpcMapper, ReplayBuffer, SO_PEERCRED IpcStreamServer
-│       ├── packet_capture/        # eBPF C programs, BPFLoader, HostnameLoader, CaptureRuntime
-│       ├── process/               # ProcessManager (/proc identity, UID probing, bounded lineage & cache)
-│       ├── processing/            # NetworkCoordinator, ProcessingPipeline, PacketDispatcher, LifecycleScheduler
-│       ├── shared/                # Domain events, NetworkEvent, FlowSnapshot, ProcessInfo, query DTOs & interfaces
-│       └── storage/               # SQLiteDatabase, SchemaManager (v1→v5), SQLiteQueryProvider, PersistenceService
+│       ├── application/           # Lifecycle orchestration, health logs & ordered shutdown
+│       ├── core/                  # CLI/TOML config, runtime discovery, bounded queues & logging
+│       ├── flow/                  # Flow lifecycle, table & TTL route/interface resolver
+│       ├── hostname/              # Passive DNS/TLS SNI parsers, LRU cache & async rDNS
+│       ├── ipc/                   # Binary IPC v4 codec, replay buffer & SO_PEERCRED server
+│       ├── packet_capture/        # eBPF C probes, loaders & ring-buffer capture runtime
+│       ├── process/               # /proc identity, UID probing & bounded ancestor lineage
+│       ├── processing/            # Event pipeline, ordered coordinator & lifecycle sweeps
+│       ├── shared/                # Domain events, snapshots, query DTOs & interfaces
+│       └── storage/               # SQLite WAL v5, migrations, query provider & persistence
 └── netscope-client/               # Rust workspace
     ├── Cargo.toml
-    ├── netscope-core/             # Reusable library (config, IPC v4 client/codec, SQLite v5, tree, rates)
-    ├── netscope-tui/              # 4-tab ratatui terminal UI binary crate
-    └── netscope-desktop/          # Phase 5 placeholder (React + TypeScript + Tauri 2)
+    ├── netscope-core/             # Reusable library (discovery, IPC v4, SQLite v5, tree, rates)
+    └── netscope-tui/              # 4-tab ratatui terminal UI binary
 ```
-
----
-
-## Future Scope
-
-- **Cross-Process Desktop UI (Phase 5):** Native Linux desktop interface built with **Tauri 2 (Rust +
-  React/TypeScript)** in `netscope-client/netscope-desktop/`, reusing `netscope-core` directly.
 
 ---
 
 ## License
 
-Developed to explore Linux systems programming, kernel eBPF instrumentation, concurrent C++17 networking architecture, inter-process communication, reliable data storage, and Rust systems/UI development.
+NetScope is open-source software licensed under the [MIT License](LICENSE).

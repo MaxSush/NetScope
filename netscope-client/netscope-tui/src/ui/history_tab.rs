@@ -81,13 +81,14 @@ fn render_section_bar(frame: &mut Frame<'_>, area: Rect, app: &App) {
 
     let tabs = Tabs::new(titles)
         .select(app.history_section.index())
-        .style(Style::default().fg(Color::Gray))
+        .style(theme::inactive_tab_style())
         .highlight_style(theme::active_tab_style())
         .divider(" │ ")
         .block(
             Block::default()
                 .borders(Borders::ALL)
-                .border_style(Style::default().fg(Color::DarkGray))
+                .border_style(theme::border_style(false))
+                .title_style(theme::title_style(false))
                 .title(format!(" History View ({status_note}) [Tab / ←→] ")),
         );
 
@@ -277,6 +278,7 @@ fn render_history_table<const N: usize>(
             Block::default()
                 .borders(Borders::ALL)
                 .border_style(theme::border_style(true))
+                .title_style(theme::title_style(true))
                 .title(title),
         )
         .row_highlight_style(theme::selected_row_style())
@@ -292,6 +294,7 @@ fn render_message(frame: &mut Frame<'_>, area: Rect, title: &str, msg: &str, col
             Block::default()
                 .borders(Borders::ALL)
                 .border_style(theme::border_style(true))
+                .title_style(theme::title_style(true))
                 .title(title),
         );
     frame.render_widget(p, area);

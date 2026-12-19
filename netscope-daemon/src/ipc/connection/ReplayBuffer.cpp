@@ -1,4 +1,5 @@
 #include "ReplayBuffer.h"
+#include <logger/Logger.h>
 
 namespace netscope::ipc
 {
@@ -12,6 +13,8 @@ namespace netscope::ipc
 	{
 		if (!m_buffer.empty() && frame.seq != m_buffer.back().seq + 1)
 		{
+			LOG_WARN("[ipc] Replay buffer sequence gap detected; clearing buffer expected_seq={} actual_seq={} dropped_entries={}",
+				m_buffer.back().seq + 1, frame.seq, m_buffer.size());
 			Clear();
 		}
 

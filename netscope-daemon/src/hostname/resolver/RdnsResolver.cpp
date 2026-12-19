@@ -1,8 +1,9 @@
 #include "RdnsResolver.h"
 
-#include <sys/socket.h>
 #include <arpa/inet.h>
+#include <logger/Logger.h>
 #include <netdb.h>
+#include <sys/socket.h>
 
 namespace netscope::hostname
 {
@@ -25,6 +26,12 @@ namespace netscope::hostname
 		}
 		if (m_queue.size() >= MAX_QUEUE_SIZE)
 		{
+			++m_droppedCount;
+			if (m_droppedCount == 1 || (m_droppedCount % 100) == 0)
+			{
+				LOG_WARN("[hostname] Reverse DNS queue full; dropping lookup ip={} drops={} capacity={}",
+					ip.ToString(), m_droppedCount, MAX_QUEUE_SIZE);
+			}
 			return;
 		}
 
@@ -70,9 +77,19 @@ namespace netscope::hostname
 
 	void RdnsResolver::Stop()
 	{
-		std::lock_guard lock(m_mutex);
-		m_stopped = true;
+		size_t pendingQueue = 0;
+		size_t pendingSet = 0;
+		uint64_t totalDrops = 0;
+		{
+			std::lock_guard lock(m_mutex);
+			m_stopped = true;
+			pendingQueue = m_queue.size();
+			pendingSet = m_pending.size();
+			totalDrops = m_droppedCount;
+		}
 		m_cv.notify_all();
+		LOG_DEBUG("[hostname] Reverse DNS resolver stopped pending_queue={} pending_set={} total_drops={}",
+			pendingQueue, pendingSet, totalDrops);
 	}
 
 	std::optional<std::string> RdnsResolver::Resolve(const flow::IPAddress& ip)
@@ -87,6 +104,7 @@ namespace netscope::hostname
 			std::string ipStr = ip.ToString();
 			if (inet_pton(AF_INET, ipStr.c_str(), &sa->sin_addr) != 1)
 			{
+				LOG_WARN("[hostname] Failed to parse IPv4 address for reverse DNS ip='{}'", ipStr);
 				return std::nullopt;
 			}
 			ss_len = sizeof(struct sockaddr_in);
@@ -99,6 +117,7 @@ namespace netscope::hostname
 			std::string ipStr = ip.ToString();
 			if (inet_pton(AF_INET6, ipStr.c_str(), &sa6->sin6_addr) != 1)
 			{
+				LOG_WARN("[hostname] Failed to parse IPv6 address for reverse DNS ip='{}'", ipStr);
 				return std::nullopt;
 			}
 			ss_len = sizeof(struct sockaddr_in6);

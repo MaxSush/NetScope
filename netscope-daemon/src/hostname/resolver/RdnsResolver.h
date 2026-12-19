@@ -29,6 +29,7 @@ namespace netscope::hostname
 		std::mutex m_mutex;
 		std::condition_variable m_cv;
 		bool m_stopped = false;
+		uint64_t m_droppedCount = 0;
 
 		std::optional<std::string> Resolve(const flow::IPAddress& ip);
 	};

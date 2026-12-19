@@ -2,6 +2,7 @@
 
 #include <database/IDatabase.h>
 #include <database/Statement.h>
+#include <logger/Logger.h>
 
 #include <limits>
 #include <memory>
@@ -38,55 +39,65 @@ namespace netscope::storage
 
 		if (currentVersion > CURRENT_DB_SCHEMA_VERSION)
 		{
+			LOG_ERROR("[storage] Unsupported database schema version current_version={} max_supported={}",
+				currentVersion, CURRENT_DB_SCHEMA_VERSION);
 			return DatabaseResult::Failure(
 				DatabaseStatus::FAILED,
 				DatabaseError::STEP_FAILED,
 				"Unsupported database schema version: " + std::to_string(currentVersion));
 		}
 
+		const uint16_t startVersion = currentVersion;
+		auto runMigration = [&](uint16_t targetVersion, auto fn) -> DatabaseResult
+		{
+			LOG_INFO("[storage] Applying database schema migration target_version={}", targetVersion);
+			auto migRes = fn(db);
+			if (!migRes)
+			{
+				LOG_ERROR("[storage] Database schema migration failed target_version={} error='{}'",
+					targetVersion, migRes.message);
+			}
+			return migRes;
+		};
+
 		if (currentVersion < 1)
 		{
-			result = MigrateToV1(db);
-			if (!result)
-			{
-				return result;
-			}
+			result = runMigration(1, [this](IDatabase& d) { return MigrateToV1(d); });
+			if (!result) return result;
 		}
 
 		if (currentVersion < 2)
 		{
-			result = MigrateToV2(db);
-			if (!result)
-			{
-				return result;
-			}
+			result = runMigration(2, [this](IDatabase& d) { return MigrateToV2(d); });
+			if (!result) return result;
 		}
 
 		if (currentVersion < 3)
 		{
-			result = MigrateToV3(db);
-			if (!result)
-			{
-				return result;
-			}
+			result = runMigration(3, [this](IDatabase& d) { return MigrateToV3(d); });
+			if (!result) return result;
 		}
 
 		if (currentVersion < 4)
 		{
-			result = MigrateToV4(db);
-			if (!result)
-			{
-				return result;
-			}
+			result = runMigration(4, [this](IDatabase& d) { return MigrateToV4(d); });
+			if (!result) return result;
 		}
 
 		if (currentVersion < 5)
 		{
-			result = MigrateToV5(db);
-			if (!result)
-			{
-				return result;
-			}
+			result = runMigration(5, [this](IDatabase& d) { return MigrateToV5(d); });
+			if (!result) return result;
+		}
+
+		if (startVersion != CURRENT_DB_SCHEMA_VERSION)
+		{
+			LOG_INFO("[storage] Database schema migrated from_version={} to_version={}",
+				startVersion, CURRENT_DB_SCHEMA_VERSION);
+		}
+		else
+		{
+			LOG_DEBUG("[storage] Database schema up to date version={}", currentVersion);
 		}
 
 		return DatabaseResult::Ok();

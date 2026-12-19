@@ -502,10 +502,11 @@ pub fn encode_frame(frame: &WireFrame) -> Result<Vec<u8>, CodecError> {
             w.write_u64(chunk.started_at_ms);
             w.write_bool_u8(chunk.is_admin);
             w.write_u32(chunk.client_uid);
-            let proc_len = u16::try_from(chunk.processes.len()).map_err(|_| CodecError::PayloadTooLarge {
-                size: chunk.processes.len(),
-                max: u16::MAX as usize,
-            })?;
+            let proc_len =
+                u16::try_from(chunk.processes.len()).map_err(|_| CodecError::PayloadTooLarge {
+                    size: chunk.processes.len(),
+                    max: u16::MAX as usize,
+                })?;
             w.write_u16(proc_len);
             for p in &chunk.processes {
                 w.write_u32(p.key.pid);
@@ -521,9 +522,11 @@ pub fn encode_frame(frame: &WireFrame) -> Result<Vec<u8>, CodecError> {
                 w.write_string(&p.name);
                 w.write_string(&p.exe_path);
             }
-            let flow_len = u16::try_from(chunk.active_flows.len()).map_err(|_| CodecError::PayloadTooLarge {
-                size: chunk.active_flows.len(),
-                max: u16::MAX as usize,
+            let flow_len = u16::try_from(chunk.active_flows.len()).map_err(|_| {
+                CodecError::PayloadTooLarge {
+                    size: chunk.active_flows.len(),
+                    max: u16::MAX as usize,
+                }
             })?;
             w.write_u16(flow_len);
             for f in &chunk.active_flows {
@@ -551,45 +554,55 @@ pub fn encode_frame(frame: &WireFrame) -> Result<Vec<u8>, CodecError> {
             w.write_bool_u8(chunk.is_admin);
             w.write_bool_u8(chunk.interface_rollups_restricted);
 
-            let cf_len = u16::try_from(chunk.closed_flows.len()).map_err(|_| CodecError::PayloadTooLarge {
-                size: chunk.closed_flows.len(),
-                max: u16::MAX as usize,
+            let cf_len = u16::try_from(chunk.closed_flows.len()).map_err(|_| {
+                CodecError::PayloadTooLarge {
+                    size: chunk.closed_flows.len(),
+                    max: u16::MAX as usize,
+                }
             })?;
             w.write_u16(cf_len);
             for f in &chunk.closed_flows {
                 write_persisted_flow(&mut w, f);
             }
 
-            let ph_len = u16::try_from(chunk.process_hourly.len()).map_err(|_| CodecError::PayloadTooLarge {
-                size: chunk.process_hourly.len(),
-                max: u16::MAX as usize,
+            let ph_len = u16::try_from(chunk.process_hourly.len()).map_err(|_| {
+                CodecError::PayloadTooLarge {
+                    size: chunk.process_hourly.len(),
+                    max: u16::MAX as usize,
+                }
             })?;
             w.write_u16(ph_len);
             for r in &chunk.process_hourly {
                 write_process_rollup(&mut w, r);
             }
 
-            let pd_len = u16::try_from(chunk.process_daily.len()).map_err(|_| CodecError::PayloadTooLarge {
-                size: chunk.process_daily.len(),
-                max: u16::MAX as usize,
+            let pd_len = u16::try_from(chunk.process_daily.len()).map_err(|_| {
+                CodecError::PayloadTooLarge {
+                    size: chunk.process_daily.len(),
+                    max: u16::MAX as usize,
+                }
             })?;
             w.write_u16(pd_len);
             for r in &chunk.process_daily {
                 write_process_rollup(&mut w, r);
             }
 
-            let ih_len = u16::try_from(chunk.interface_hourly.len()).map_err(|_| CodecError::PayloadTooLarge {
-                size: chunk.interface_hourly.len(),
-                max: u16::MAX as usize,
+            let ih_len = u16::try_from(chunk.interface_hourly.len()).map_err(|_| {
+                CodecError::PayloadTooLarge {
+                    size: chunk.interface_hourly.len(),
+                    max: u16::MAX as usize,
+                }
             })?;
             w.write_u16(ih_len);
             for r in &chunk.interface_hourly {
                 write_interface_rollup(&mut w, r);
             }
 
-            let id_len = u16::try_from(chunk.interface_daily.len()).map_err(|_| CodecError::PayloadTooLarge {
-                size: chunk.interface_daily.len(),
-                max: u16::MAX as usize,
+            let id_len = u16::try_from(chunk.interface_daily.len()).map_err(|_| {
+                CodecError::PayloadTooLarge {
+                    size: chunk.interface_daily.len(),
+                    max: u16::MAX as usize,
+                }
             })?;
             w.write_u16(id_len);
             for r in &chunk.interface_daily {

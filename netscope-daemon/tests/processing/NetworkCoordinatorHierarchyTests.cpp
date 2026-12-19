@@ -7,6 +7,7 @@
 #include <event/IOrderedEventSubscriber.h>
 #include <event/NetworkEvent.h>
 #include <manager/FlowManager.h>
+#include <model/Flow.h>
 #include <model/FlowSnapshot.h>
 #include <net/InterfaceResolver.h>
 #include <pipeline/LifecycleContext.h>
@@ -408,5 +409,197 @@ namespace
 		resolver.Refresh();
 		EXPECT_EQ(resolver.ResolveRoute(dst), 12u);
 		EXPECT_EQ(probeCalls, 3);
+	}
+
+	TEST_F(NetworkCoordinatorHierarchyTest, InterfaceResolverResolvesLocalSourceAndMulticastFallbacks)
+	{
+		flow::InterfaceResolver kernelResolver;
+
+		const auto mdns6 = flow::IPAddress::FromString("ff02::fb");
+		ASSERT_TRUE(mdns6.has_value());
+
+		// Known local source address resolves immediately even when destination is link-local multicast.
+		const uint32_t loIdx = kernelResolver.ResolveRoute(MakeIPv4("127.0.0.1"), *mdns6);
+		EXPECT_GT(loIdx, 0u);
+		EXPECT_EQ(kernelResolver.Resolve(loIdx), "lo");
+
+		// Unspecified source falls back to active non-loopback interface/route for multicast/link-local targets
+		// when at least one non-loopback UP interface exists on the host.
+		const auto linkLocal6 = flow::IPAddress::FromString("fe80::1");
+		const auto mdns4 = flow::IPAddress::FromString("224.0.0.251");
+		ASSERT_TRUE(linkLocal6.has_value());
+		ASSERT_TRUE(mdns4.has_value());
+
+		const uint32_t fallbackIdx = kernelResolver.ResolveRoute(*mdns6);
+		if (fallbackIdx != 0u)
+		{
+			EXPECT_NE(kernelResolver.Resolve(fallbackIdx), "unknown");
+			EXPECT_NE(kernelResolver.Resolve(fallbackIdx), "lo");
+			EXPECT_GT(kernelResolver.ResolveRoute(*linkLocal6), 0u);
+			EXPECT_GT(kernelResolver.ResolveRoute(*mdns4), 0u);
+		}
+	}
+
+	TEST_F(NetworkCoordinatorHierarchyTest, ResolvesRouteOncePerFlowEvenOnFailureAndUpgradesToExact)
+	{
+		std::mutex mtx;
+		std::unordered_map<uint32_t, FakeProcNode> world = {
+			{ 12001, { 12001, 1, 100, "avahi-daemon", "/usr/sbin/avahi-daemon" } }
+		};
+		Stage2DummyTracker tracker;
+		process::ProcessManager procMgr(tracker, MakeFakeProbe(world, mtx));
+
+		int probeCalls = 0;
+		flow::InterfaceResolver resolver([&](const flow::IPAddress&) -> uint32_t
+			{
+				++probeCalls;
+				return probeCalls == 1 ? 0u : 5u;
+			});
+		flow::FlowManager flowMgr(std::move(resolver));
+
+		NetworkCoordinator coord;
+		RecordingSubscriber sub;
+		coord.SubscribeOrdered(sub);
+
+		ProcessingPipeline pipeline(coord);
+		pipeline.AddStage(procMgr);
+		pipeline.AddStage(flowMgr);
+
+		NetworkEvent udpPkt{};
+		udpPkt.pid = 12001;
+		udpPkt.tid = 12001;
+		udpPkt.bytes = 90;
+		udpPkt.type = NetworkEventType::PACKET;
+		udpPkt.protocol = flow::Protocol::UDP;
+		udpPkt.direction = Direction::OUTGOING;
+		udpPkt.family = flow::AddressFamily::IPv4;
+		udpPkt.sourceAddress = MakeIPv4("0.0.0.0");
+		udpPkt.destinationAddress = MakeIPv4("34.54.185.247");
+		udpPkt.sourcePort = 5353;
+		udpPkt.destinationPort = 5353;
+		udpPkt.ifindex = 0;
+
+		pipeline.Process(udpPkt);
+		auto evs1 = sub.TakeEvents();
+		ASSERT_EQ(evs1.size(), 2u);
+		ASSERT_TRUE(std::holds_alternative<FlowCreatedEvent>(evs1[1].event));
+		const auto& snap1 = std::get<FlowCreatedEvent>(evs1[1].event).flowSnapshot;
+		EXPECT_EQ(snap1.ifindex, 0u);
+		EXPECT_EQ(snap1.interfaceAttribution, flow::InterfaceAttribution::UNKNOWN);
+		EXPECT_TRUE(snap1.routeResolutionAttempted);
+		EXPECT_EQ(probeCalls, 1);
+
+		// Subsequent unresolved packets on the same flow must not re-probe every packet.
+		pipeline.Process(udpPkt);
+		pipeline.Process(udpPkt);
+		auto evs2 = sub.TakeEvents();
+		ASSERT_EQ(evs2.size(), 2u);
+		ASSERT_TRUE(std::holds_alternative<FlowUpdatedEvent>(evs2[1].event));
+		const auto& snap2 = std::get<FlowUpdatedEvent>(evs2[1].event).flowSnapshot;
+		EXPECT_EQ(snap2.ifindex, 0u);
+		EXPECT_EQ(snap2.interfaceAttribution, flow::InterfaceAttribution::UNKNOWN);
+		EXPECT_TRUE(snap2.routeResolutionAttempted);
+		EXPECT_EQ(probeCalls, 1);
+
+		// Later exact kernel attribution upgrades the flow without userspace probing.
+		udpPkt.ifindex = 3;
+		pipeline.Process(udpPkt);
+		auto evs3 = sub.TakeEvents();
+		ASSERT_EQ(evs3.size(), 1u);
+		ASSERT_TRUE(std::holds_alternative<FlowUpdatedEvent>(evs3[0].event));
+		const auto& snap3 = std::get<FlowUpdatedEvent>(evs3[0].event).flowSnapshot;
+		EXPECT_EQ(snap3.ifindex, 3u);
+		EXPECT_EQ(snap3.interfaceAttribution, flow::InterfaceAttribution::EXACT);
+		EXPECT_TRUE(snap3.HasExactInterface());
+		EXPECT_FALSE(snap3.HasInferredInterface());
+		EXPECT_EQ(probeCalls, 1);
+	}
+
+	TEST_F(NetworkCoordinatorHierarchyTest, PreservesExactVsInferredInterfaceAttributionAndPrecedence)
+	{
+		std::mutex mtx;
+		std::unordered_map<uint32_t, FakeProcNode> world = {
+			{ 12002, { 12002, 1, 100, "firefox", "/usr/bin/firefox" } }
+		};
+		Stage2DummyTracker tracker;
+		process::ProcessManager procMgr(tracker, MakeFakeProbe(world, mtx));
+
+		int probeCalls = 0;
+		flow::InterfaceResolver resolver([&](const flow::IPAddress&) -> uint32_t
+			{
+				++probeCalls;
+				return 2u;
+			});
+		flow::FlowManager flowMgr(std::move(resolver));
+
+		NetworkCoordinator coord;
+		RecordingSubscriber sub;
+		coord.SubscribeOrdered(sub);
+
+		ProcessingPipeline pipeline(coord);
+		pipeline.AddStage(procMgr);
+		pipeline.AddStage(flowMgr);
+
+		// Flow 1: unresolved kernel ifindex -> userspace inferred attribution -> upgraded to exact later.
+		NetworkEvent inferredFlowEv = MakePacketEvent(12002, 41001, 200);
+		inferredFlowEv.protocol = flow::Protocol::UDP;
+		inferredFlowEv.ifindex = 0;
+
+		pipeline.Process(inferredFlowEv);
+		auto evs1 = sub.TakeEvents();
+		ASSERT_EQ(evs1.size(), 2u);
+		ASSERT_TRUE(std::holds_alternative<FlowCreatedEvent>(evs1[1].event));
+		const auto& inferredSnap = std::get<FlowCreatedEvent>(evs1[1].event).flowSnapshot;
+		EXPECT_EQ(inferredSnap.ifindex, 2u);
+		EXPECT_EQ(inferredSnap.interfaceAttribution, flow::InterfaceAttribution::INFERRED);
+		EXPECT_TRUE(inferredSnap.HasInferredInterface());
+		EXPECT_FALSE(inferredSnap.HasExactInterface());
+		EXPECT_EQ(probeCalls, 1);
+
+		inferredFlowEv.ifindex = 4;
+		pipeline.Process(inferredFlowEv);
+		auto evs2 = sub.TakeEvents();
+		ASSERT_EQ(evs2.size(), 1u);
+		ASSERT_TRUE(std::holds_alternative<FlowUpdatedEvent>(evs2[0].event));
+		const auto& upgradedSnap = std::get<FlowUpdatedEvent>(evs2[0].event).flowSnapshot;
+		EXPECT_EQ(upgradedSnap.ifindex, 4u);
+		EXPECT_EQ(upgradedSnap.interfaceAttribution, flow::InterfaceAttribution::EXACT);
+		EXPECT_TRUE(upgradedSnap.HasExactInterface());
+		EXPECT_EQ(probeCalls, 1);
+
+		// Flow 2: exact kernel ifindex on creation -> subsequent ifindex=0 keeps EXACT and never probes.
+		NetworkEvent exactFlowEv = MakePacketEvent(12002, 41002, 300);
+		exactFlowEv.protocol = flow::Protocol::UDP;
+		exactFlowEv.ifindex = 5;
+
+		pipeline.Process(exactFlowEv);
+		auto evs3 = sub.TakeEvents();
+		ASSERT_EQ(evs3.size(), 1u);
+		ASSERT_TRUE(std::holds_alternative<FlowCreatedEvent>(evs3[0].event));
+		const auto& exactCreated = std::get<FlowCreatedEvent>(evs3[0].event).flowSnapshot;
+		EXPECT_EQ(exactCreated.ifindex, 5u);
+		EXPECT_EQ(exactCreated.interfaceAttribution, flow::InterfaceAttribution::EXACT);
+		EXPECT_EQ(probeCalls, 1);
+
+		exactFlowEv.ifindex = 0;
+		pipeline.Process(exactFlowEv);
+		auto evs4 = sub.TakeEvents();
+		ASSERT_EQ(evs4.size(), 1u);
+		ASSERT_TRUE(std::holds_alternative<FlowUpdatedEvent>(evs4[0].event));
+		const auto& exactKept = std::get<FlowUpdatedEvent>(evs4[0].event).flowSnapshot;
+		EXPECT_EQ(exactKept.ifindex, 5u);
+		EXPECT_EQ(exactKept.interfaceAttribution, flow::InterfaceAttribution::EXACT);
+		EXPECT_EQ(probeCalls, 1);
+
+		// Direct Flow guard: inferred ifindex must never overwrite an exact kernel ifindex.
+		flow::FlowKey key = flow::FlowKey::Create(
+			flow::Endpoint{ exactFlowEv.sourceAddress, exactFlowEv.sourcePort },
+			flow::Endpoint{ exactFlowEv.destinationAddress, exactFlowEv.destinationPort },
+			exactFlowEv.protocol);
+		exactFlowEv.ifindex = 5;
+		flow::Flow directFlow(exactFlowEv, key);
+		directFlow.SetInferredIfIndex(9u);
+		EXPECT_EQ(directFlow.IfIndex(), 5u);
+		EXPECT_EQ(directFlow.GetInterfaceAttribution(), flow::InterfaceAttribution::EXACT);
 	}
 }

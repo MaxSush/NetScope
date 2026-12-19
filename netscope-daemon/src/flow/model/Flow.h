@@ -23,8 +23,13 @@ namespace netscope::flow
 
 		void SetFlowId(uint64_t id) { m_snapshot.flow_id = id; }
 		uint64_t GetFlowId() const { return m_snapshot.flow_id; }
-		void SetIfIndex(uint32_t ifindex) { m_snapshot.ifindex = ifindex; }
+		void SetIfIndex(uint32_t ifindex, InterfaceAttribution attribution = InterfaceAttribution::INFERRED);
+		void SetInferredIfIndex(uint32_t ifindex);
 		uint32_t IfIndex() const { return m_snapshot.ifindex; }
+		InterfaceAttribution GetInterfaceAttribution() const { return m_snapshot.interfaceAttribution; }
+		bool HasExactInterface() const { return m_snapshot.HasExactInterface(); }
+		bool HasAttemptedRouteResolution() const { return m_snapshot.routeResolutionAttempted; }
+		void MarkRouteResolutionAttempted() { m_snapshot.routeResolutionAttempted = true; }
 		void SetProcessIdentity(uint64_t startTime, std::optional<uint32_t> uid)
 		{
 			m_snapshot.process_start_time = startTime;

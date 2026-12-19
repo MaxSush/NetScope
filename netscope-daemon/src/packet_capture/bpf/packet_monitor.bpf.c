@@ -20,6 +20,19 @@
 #define AF_INET				2
 #define AF_INET6			10
 
+#ifndef SOL_IP
+#define SOL_IP				0
+#endif
+#ifndef IP_PKTINFO
+#define IP_PKTINFO			8
+#endif
+#ifndef SOL_IPV6
+#define SOL_IPV6			41
+#endif
+#ifndef IPV6_PKTINFO
+#define IPV6_PKTINFO		50
+#endif
+
 struct
 {
 	__uint(type, BPF_MAP_TYPE_RINGBUF);
@@ -119,6 +132,243 @@ static __always_inline __u32 read_sk_ifindex(struct sock* sk)
 
 	int bound_if = BPF_CORE_READ(sk, __sk_common.skc_bound_dev_if);
 	return bound_if > 0 ? (__u32)bound_if : 0;
+}
+
+static __always_inline bool is_ipv4_multicast(__u32 ipv4_be)
+{
+	return (bpf_ntohl(ipv4_be) & 0xF0000000U) == 0xE0000000U;
+}
+
+static __always_inline bool is_ipv6_multicast(const struct in6_addr* addr)
+{
+	const __u8* bytes = (const __u8*)addr;
+	return bytes[0] == 0xFF;
+}
+
+struct netscope_cmsghdr
+{
+	__u64 cmsg_len;
+	__s32 cmsg_level;
+	__s32 cmsg_type;
+};
+
+struct netscope_in_pktinfo
+{
+	__s32 ipi_ifindex;
+	__u32 ipi_spec_dst;
+	__u32 ipi_addr;
+};
+
+struct netscope_in6_pktinfo
+{
+	struct in6_addr ipi6_addr;
+	__s32 ipi6_ifindex;
+};
+
+static __always_inline long read_msg_ctl(void* dst, __u32 size, const void* src, bool is_user)
+{
+	if (is_user)
+	{
+		return bpf_probe_read_user(dst, size, src);
+	}
+	return bpf_probe_read_kernel(dst, size, src);
+}
+
+#define NETSCOPE_MAX_CMSG_ITEMS 4
+#define NETSCOPE_MAX_CMSG_OFFSET 256
+#define NETSCOPE_MAX_CMSG_STEP 128
+
+static __always_inline __u32 read_cmsg_ifindex(const struct msghdr* msg, __u8 family)
+{
+	__u64 controllen = BPF_CORE_READ(msg, msg_controllen);
+	if (controllen < sizeof(struct netscope_cmsghdr))
+	{
+		return 0;
+	}
+
+	void* msg_control = BPF_CORE_READ(msg, msg_control);
+	if (!msg_control)
+	{
+		return 0;
+	}
+
+	bool is_user = false;
+	if (bpf_core_field_exists(msg->msg_control_is_user))
+	{
+		is_user = BPF_CORE_READ_BITFIELD_PROBED(msg, msg_control_is_user) != 0;
+	}
+
+	__u32 off = 0;
+	const __u64 align = 8ULL;
+
+#pragma unroll
+	for (int i = 0; i < NETSCOPE_MAX_CMSG_ITEMS; ++i)
+	{
+		if (off > NETSCOPE_MAX_CMSG_OFFSET || (__u64)off + sizeof(struct netscope_cmsghdr) > controllen)
+		{
+			break;
+		}
+
+		struct netscope_cmsghdr cmsg = {};
+		if (read_msg_ctl(&cmsg, sizeof(cmsg), (const char*)msg_control + off, is_user) != 0)
+		{
+			break;
+		}
+
+		if (cmsg.cmsg_len < sizeof(struct netscope_cmsghdr) || cmsg.cmsg_len > NETSCOPE_MAX_CMSG_STEP)
+		{
+			break;
+		}
+
+		if (family == AF_INET6 &&
+			cmsg.cmsg_level == SOL_IPV6 &&
+			cmsg.cmsg_type == IPV6_PKTINFO &&
+			cmsg.cmsg_len >= sizeof(struct netscope_cmsghdr) + sizeof(struct netscope_in6_pktinfo) &&
+			(__u64)off + sizeof(struct netscope_cmsghdr) + sizeof(struct netscope_in6_pktinfo) <= controllen)
+		{
+			struct netscope_in6_pktinfo pkt6 = {};
+			if (read_msg_ctl(&pkt6, sizeof(pkt6), (const char*)msg_control + off + sizeof(struct netscope_cmsghdr), is_user) == 0 &&
+				pkt6.ipi6_ifindex > 0)
+			{
+				return (__u32)pkt6.ipi6_ifindex;
+			}
+		}
+		else if (family == AF_INET &&
+			cmsg.cmsg_level == SOL_IP &&
+			cmsg.cmsg_type == IP_PKTINFO &&
+			cmsg.cmsg_len >= sizeof(struct netscope_cmsghdr) + sizeof(struct netscope_in_pktinfo) &&
+			(__u64)off + sizeof(struct netscope_cmsghdr) + sizeof(struct netscope_in_pktinfo) <= controllen)
+		{
+			struct netscope_in_pktinfo pkt4 = {};
+			if (read_msg_ctl(&pkt4, sizeof(pkt4), (const char*)msg_control + off + sizeof(struct netscope_cmsghdr), is_user) == 0 &&
+				pkt4.ipi_ifindex > 0)
+			{
+				return (__u32)pkt4.ipi_ifindex;
+			}
+		}
+
+		__u64 step = (cmsg.cmsg_len + (align - 1)) & ~(align - 1);
+		if (step < sizeof(struct netscope_cmsghdr) || step > NETSCOPE_MAX_CMSG_STEP)
+		{
+			break;
+		}
+		off += (__u32)step;
+	}
+
+	return 0;
+}
+
+static __always_inline __u32 read_msg_scope_ifindex(const struct msghdr* msg, __u8 family)
+{
+	if (family != AF_INET6 || !msg)
+	{
+		return 0;
+	}
+
+	void* msg_name = BPF_CORE_READ(msg, msg_name);
+	int namelen = BPF_CORE_READ(msg, msg_namelen);
+	if (!msg_name || namelen < (int)sizeof(struct sockaddr_in6))
+	{
+		return 0;
+	}
+
+	sa_family_t sa_fam = 0;
+	BPF_CORE_READ_INTO(&sa_fam, (struct sockaddr*)msg_name, sa_family);
+	if (sa_fam != AF_INET6)
+	{
+		return 0;
+	}
+
+	return BPF_CORE_READ((struct sockaddr_in6*)msg_name, sin6_scope_id);
+}
+
+static __always_inline __u32 read_udp_ifindex(
+	struct sock* sk,
+	const struct msghdr* msg,
+	__u8 family,
+	bool is_multicast,
+	bool is_unconnected,
+	__u8 direction,
+	__u32 pre_read_scope_ifindex,
+	bool skip_scope_read)
+{
+	__u32 idx = read_sk_ifindex(sk);
+	if (idx != 0)
+	{
+		return idx;
+	}
+
+	if (direction == DIRECTION_OUT && is_unconnected && msg)
+	{
+		idx = read_cmsg_ifindex(msg, family);
+		if (idx != 0)
+		{
+			return idx;
+		}
+	}
+
+	if (pre_read_scope_ifindex != 0)
+	{
+		return pre_read_scope_ifindex;
+	}
+
+	if (!skip_scope_read && msg)
+	{
+		idx = read_msg_scope_ifindex(msg, family);
+		if (idx != 0)
+		{
+			return idx;
+		}
+	}
+
+	if (direction == DIRECTION_OUT)
+	{
+		struct inet_sock* inet = (struct inet_sock*)sk;
+		if (family == AF_INET)
+		{
+			if (is_multicast && bpf_core_field_exists(inet->mc_index))
+			{
+				int mc_if = BPF_CORE_READ(inet, mc_index);
+				if (mc_if > 0)
+				{
+					return (__u32)mc_if;
+				}
+			}
+			else if (!is_multicast && bpf_core_field_exists(inet->uc_index))
+			{
+				int uc_if = BPF_CORE_READ(inet, uc_index);
+				if (uc_if > 0)
+				{
+					return (__u32)uc_if;
+				}
+			}
+		}
+		else if (family == AF_INET6 && bpf_core_field_exists(inet->pinet6))
+		{
+			struct ipv6_pinfo* np = BPF_CORE_READ(inet, pinet6);
+			if (np)
+			{
+				if (is_multicast && bpf_core_field_exists(np->mcast_oif))
+				{
+					int mc_if = BPF_CORE_READ(np, mcast_oif);
+					if (mc_if > 0)
+					{
+						return (__u32)mc_if;
+					}
+				}
+				else if (!is_multicast && bpf_core_field_exists(np->ucast_oif))
+				{
+					int uc_if = BPF_CORE_READ(np, ucast_oif);
+					if (uc_if > 0)
+					{
+						return (__u32)uc_if;
+					}
+				}
+			}
+		}
+	}
+
+	return 0;
 }
 
 static __always_inline int emit_tcp_event(struct sock* sk, __u8 protocol, __u64 bytes, __u8 direction)
@@ -228,21 +478,28 @@ static __always_inline int emit_udp_event(struct sock* sk, struct msghdr* msg, _
 
 	event->pid = pid;
 	event->tid = (__u32)pid_tgid;
+	__u8 family = BPF_CORE_READ(sk, __sk_common.skc_family);
 	event->type = PACKET;
 	event->protocol = IPPROTO_UDP;
-	event->family = BPF_CORE_READ(sk, __sk_common.skc_family);
+	event->family = family;
 	event->data.packet.bytes = bytes;
 	event->data.packet.direction = direction;
 
 	event->source_port = BPF_CORE_READ(sk, __sk_common.skc_num);
 	event->destination_port = bpf_ntohs(BPF_CORE_READ(sk, __sk_common.skc_dport));
 
-	if (event->family == AF_INET)
-	{
-		event->source.ipv4 = BPF_CORE_READ(sk, __sk_common.skc_rcv_saddr);
-		event->destination.ipv4 = BPF_CORE_READ(sk, __sk_common.skc_daddr);
+	bool is_multicast = false;
+	bool is_unconnected = false;
+	bool skip_scope_read = (family != AF_INET6);
+	__u32 pre_read_scope_ifindex = 0;
 
-		if (event->destination.ipv4 == 0 && msg)
+	if (family == AF_INET)
+	{
+		__u32 saddr4 = BPF_CORE_READ(sk, __sk_common.skc_rcv_saddr);
+		__u32 daddr4 = BPF_CORE_READ(sk, __sk_common.skc_daddr);
+		is_unconnected = (daddr4 == 0);
+
+		if (is_unconnected && msg)
 		{
 			void* msg_name = BPF_CORE_READ(msg, msg_name);
 			int namelen = BPF_CORE_READ(msg, msg_namelen);
@@ -253,7 +510,7 @@ static __always_inline int emit_udp_event(struct sock* sk, struct msghdr* msg, _
 				if (sa_fam == AF_INET)
 				{
 					struct sockaddr_in* sin = (struct sockaddr_in*)msg_name;
-					event->destination.ipv4 = BPF_CORE_READ(sin, sin_addr.s_addr);
+					daddr4 = BPF_CORE_READ(sin, sin_addr.s_addr);
 					if (event->destination_port == 0)
 					{
 						event->destination_port = bpf_ntohs(BPF_CORE_READ(sin, sin_port));
@@ -262,24 +519,30 @@ static __always_inline int emit_udp_event(struct sock* sk, struct msghdr* msg, _
 			}
 		}
 
-		if ((event->source.ipv4 & 0xFF) == 0x7F || (event->destination.ipv4 & 0xFF) == 0x7F)
+		if ((saddr4 & 0xFF) == 0x7F || (daddr4 & 0xFF) == 0x7F)
 		{
 			bpf_ringbuf_discard(event, 0);
 			return 0;
 		}
-		if (event->source.ipv4 == 0 && event->destination.ipv4 == 0)
+		if (saddr4 == 0 && daddr4 == 0)
 		{
 			bpf_ringbuf_discard(event, 0);
 			return 0;
 		}
+
+		event->source.ipv4 = saddr4;
+		event->destination.ipv4 = daddr4;
+		is_multicast = is_ipv4_multicast(daddr4);
 	}
-	else if (event->family == AF_INET6)
+	else if (family == AF_INET6)
 	{
 		struct in6_addr saddr = BPF_CORE_READ(sk, __sk_common.skc_v6_rcv_saddr);
 		struct in6_addr daddr = BPF_CORE_READ(sk, __sk_common.skc_v6_daddr);
+		is_unconnected = is_ipv6_zero(&daddr);
 
-		if (is_ipv6_zero(&daddr) && msg)
+		if (is_unconnected && msg)
 		{
+			skip_scope_read = true;
 			void* msg_name = BPF_CORE_READ(msg, msg_name);
 			int namelen = BPF_CORE_READ(msg, msg_namelen);
 			if (msg_name && namelen >= (int)sizeof(sa_family_t))
@@ -294,6 +557,7 @@ static __always_inline int emit_udp_event(struct sock* sk, struct msghdr* msg, _
 					{
 						event->destination_port = bpf_ntohs(BPF_CORE_READ(sin6, sin6_port));
 					}
+					pre_read_scope_ifindex = BPF_CORE_READ(sin6, sin6_scope_id);
 				}
 				else if (sa_fam == AF_INET && namelen >= (int)sizeof(struct sockaddr_in))
 				{
@@ -324,6 +588,7 @@ static __always_inline int emit_udp_event(struct sock* sk, struct msghdr* msg, _
 
 		__builtin_memcpy(event->source.ipv6, &saddr, 16);
 		__builtin_memcpy(event->destination.ipv6, &daddr, 16);
+		is_multicast = is_ipv6_multicast(&daddr);
 	}
 	else
 	{
@@ -331,7 +596,15 @@ static __always_inline int emit_udp_event(struct sock* sk, struct msghdr* msg, _
 		return 0;
 	}
 
-	event->ifindex = read_sk_ifindex(sk);
+	event->ifindex = read_udp_ifindex(
+		sk,
+		msg,
+		family,
+		is_multicast,
+		is_unconnected,
+		direction,
+		pre_read_scope_ifindex,
+		skip_scope_read);
 
 	bpf_ringbuf_submit(event, 0);
 	return 0;

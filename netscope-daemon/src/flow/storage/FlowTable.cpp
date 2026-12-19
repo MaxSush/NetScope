@@ -1,6 +1,6 @@
 #include "FlowTable.h"
-#include "FlowTable.h"
 
+#include <logger/Logger.h>
 #include <utility>
 #include <mutex>
 #include <unordered_set>
@@ -15,15 +15,22 @@ namespace netscope::flow
 {
 	namespace
 	{
-		void ResolveIfIndexIfMissing(Flow& flow, const IPAddress& destination, InterfaceResolver* resolver)
+		void ResolveIfIndexIfMissing(
+			Flow& flow,
+			const IPAddress& source,
+			const IPAddress& destination,
+			InterfaceResolver* resolver)
 		{
-			if (flow.IfIndex() == 0 && resolver != nullptr)
+			if (flow.IfIndex() != 0 || flow.HasAttemptedRouteResolution() || resolver == nullptr)
 			{
-				const uint32_t resolved = resolver->ResolveRoute(destination);
-				if (resolved != 0)
-				{
-					flow.SetIfIndex(resolved);
-				}
+				return;
+			}
+
+			flow.MarkRouteResolutionAttempted();
+			const uint32_t resolved = resolver->ResolveRoute(source, destination);
+			if (resolved != 0)
+			{
+				flow.SetInferredIfIndex(resolved);
 			}
 		}
 	}
@@ -68,7 +75,7 @@ namespace netscope::flow
 				change = FlowChange::RESUMED;
 			}
 			it->second.Update(event);
-			ResolveIfIndexIfMissing(it->second, event.destinationAddress, resolver);
+			ResolveIfIndexIfMissing(it->second, event.sourceAddress, event.destinationAddress, resolver);
 			return { it->second.GetSnapshot(), change };
 		}
 		auto result = m_flows.emplace(key, Flow(event, key));
@@ -78,7 +85,7 @@ namespace netscope::flow
 			result.first->second.SetProcessIdentity(processInfo->start_time, processInfo->uid);
 		}
 		result.first->second.Update(event);
-		ResolveIfIndexIfMissing(result.first->second, event.destinationAddress, resolver);
+		ResolveIfIndexIfMissing(result.first->second, event.sourceAddress, event.destinationAddress, resolver);
 		return { result.first->second.GetSnapshot(), FlowChange::CREATED };
 	}
 
@@ -166,6 +173,9 @@ namespace netscope::flow
 
 	void FlowTable::UpdateFlowLifeCycle(processing::LifecycleContext& context)
 	{
+		size_t idleCount = 0;
+		size_t closedCount = 0;
+		size_t totalFlows = 0;
 		{
 			std::lock_guard lock(m_mutex);
 
@@ -188,6 +198,7 @@ namespace netscope::flow
 					flow.SetState(FlowState::CLOSED);
 					flow.SetCloseReason(CloseReason::PROCESS_EXITED);
 					context.flowChanges.emplace_back(FlowResult{ flow.GetSnapshot(), FlowChange::CLOSED });
+					++closedCount;
 					continue;
 				}
 
@@ -196,6 +207,7 @@ namespace netscope::flow
 				{
 					flow.SetState(FlowState::IDLE);
 					context.flowChanges.emplace_back(FlowResult{ flow.GetSnapshot(), FlowChange::IDLE });
+					++idleCount;
 					continue;
 				}
 
@@ -218,26 +230,45 @@ namespace netscope::flow
 						flow.SetState(FlowState::CLOSED);
 						flow.SetCloseReason(CloseReason::IDLE_TIMEOUT);
 						context.flowChanges.emplace_back(FlowResult{ flow.GetSnapshot(), FlowChange::CLOSED });
+						++closedCount;
 					}
 				}
 			}
+			totalFlows = m_flows.size();
+		}
+
+		if (idleCount > 0 || closedCount > 0)
+		{
+			LOG_DEBUG("[flow] Flow lifecycle sweep transitioned_idle={} closed={} total_flows={}",
+				idleCount, closedCount, totalFlows);
 		}
 	}
 
 	void FlowTable::CleanUpClosedFlows(Steady_TimePoint now)
 	{
-		std::lock_guard lock(m_mutex);
-
-		for (auto it = m_flows.begin(); it != m_flows.end(); )
+		size_t evicted = 0;
+		size_t remaining = 0;
 		{
-			if (it->second.CanEvict(now))
+			std::lock_guard lock(m_mutex);
+
+			for (auto it = m_flows.begin(); it != m_flows.end(); )
 			{
-				it = m_flows.erase(it);
+				if (it->second.CanEvict(now))
+				{
+					it = m_flows.erase(it);
+					++evicted;
+				}
+				else
+				{
+					++it;
+				}
 			}
-			else
-			{
-				++it;
-			}
+			remaining = m_flows.size();
+		}
+
+		if (evicted > 0)
+		{
+			LOG_DEBUG("[flow] Evicted closed flows count={} remaining_flows={}", evicted, remaining);
 		}
 	}
 

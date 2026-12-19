@@ -48,7 +48,7 @@ int main(int argc, char* argv[])
 	auto configRes = ConfigLoader::LoadStrict(cli.configPath);
 	if (!configRes)
 	{
-		LOG_ERROR("{}", configRes.Error());
+		LOG_ERROR("[netscope] Failed to load configuration error='{}'", configRes.Error());
 		Logger::Shutdown();
 		return 1;
 	}
@@ -66,12 +66,13 @@ int main(int argc, char* argv[])
 		config.logMaxFiles,
 		config.logLevel);
 
-	LOG_INFO("Netscope v{} starting. Database={} BPF={} HostnameBPF={} Log={}",
+	LOG_INFO("[netscope] Netscope v{} starting. db='{}' bpf='{}' hostname_bpf='{}' log='{}' log_level={}",
 		NETSCOPE_VERSION,
 		config.databasePath,
 		config.bpfObjectPath,
 		config.hostnameBpfObjectPath,
-		config.logFilePath.empty() ? "(stderr only)" : config.logFilePath);
+		config.logFilePath.empty() ? "(stderr only)" : config.logFilePath,
+		config.logLevel);
 
 	std::signal(SIGPIPE, SIG_IGN);
 
@@ -80,9 +81,10 @@ int main(int argc, char* argv[])
 	sigemptyset(&mask);
 	sigaddset(&mask, SIGINT);
 	sigaddset(&mask, SIGTERM);
-	if (pthread_sigmask(SIG_BLOCK, &mask, nullptr) != 0)
+	const int sigErr = pthread_sigmask(SIG_BLOCK, &mask, nullptr);
+	if (sigErr != 0)
 	{
-		LOG_ERROR("pthread_sigmask failed: {}", std::strerror(errno));
+		LOG_ERROR("[netscope] Failed to block signals via pthread_sigmask error='{}'", std::strerror(sigErr));
 		Logger::Shutdown();
 		return 1;
 	}
@@ -91,7 +93,7 @@ int main(int argc, char* argv[])
 	int unhealthyFd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
 	if (sfd < 0 || unhealthyFd < 0)
 	{
-		LOG_ERROR("Failed to create signal/unhealthy fds: {}", std::strerror(errno));
+		LOG_ERROR("[netscope] Failed to create signal/unhealthy fds error='{}'", std::strerror(errno));
 		if (sfd >= 0) close(sfd);
 		if (unhealthyFd >= 0) close(unhealthyFd);
 		Logger::Shutdown();
@@ -109,6 +111,7 @@ int main(int argc, char* argv[])
 	NetscopeApplication app(notifyUnhealthy);
 	if (!app.Start())
 	{
+		LOG_ERROR("[netscope] Daemon startup failed; shutting down");
 		app.Stop();
 		close(sfd);
 		close(unhealthyFd);
@@ -129,7 +132,7 @@ int main(int argc, char* argv[])
 		if (rc < 0)
 		{
 			if (errno == EINTR) continue;
-			LOG_ERROR("poll() failed: {}", std::strerror(errno));
+			LOG_ERROR("[netscope] Signal event loop poll failed error='{}'", std::strerror(errno));
 			exitCode = 1;
 			break;
 		}
@@ -139,7 +142,7 @@ int main(int argc, char* argv[])
 			uint64_t val = 0;
 			ssize_t r = read(unhealthyFd, &val, sizeof(val));
 			(void)r;
-			LOG_CRITICAL("Unhealthy daemon shutdown requested; stopping NetScope...");
+			LOG_CRITICAL("[netscope] Unhealthy daemon shutdown requested; stopping NetScope");
 			exitCode = 1;
 			break;
 		}
@@ -150,7 +153,7 @@ int main(int argc, char* argv[])
 			ssize_t n = read(sfd, &fdsi, sizeof(fdsi));
 			if (n == sizeof(fdsi))
 			{
-				LOG_INFO("Received signal {}; stopping NetScope...", fdsi.ssi_signo);
+				LOG_INFO("[netscope] Received signal; stopping NetScope signal={}", fdsi.ssi_signo);
 				break;
 			}
 		}
@@ -159,6 +162,7 @@ int main(int argc, char* argv[])
 	app.Stop();
 	close(sfd);
 	close(unhealthyFd);
+	LOG_INFO("[netscope] Netscope stopped exit_code={}", exitCode);
 	Logger::Shutdown();
 	return exitCode;
 }

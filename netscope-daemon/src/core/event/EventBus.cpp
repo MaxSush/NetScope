@@ -1,4 +1,5 @@
 #include "EventBus.h"
+#include <logger/Logger.h>
 
 namespace netscope
 {
@@ -11,5 +12,17 @@ namespace netscope
 	{
 		std::lock_guard lock(m_mutex);
 		m_subscribers.clear();
+	}
+
+	void EventBus::ReportCallbackException(const char* what)
+	{
+		if (what != nullptr)
+		{
+			LOG_ERROR("[core] Event callback exception error='{}'", what);
+		}
+		else
+		{
+			LOG_ERROR("[core] Event callback threw unknown exception");
+		}
 	}
 }

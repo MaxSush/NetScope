@@ -22,11 +22,11 @@ namespace netscope
 			{
 				if (ec != std::make_error_code(std::errc::no_such_file_or_directory))
 				{
-					LOG_WARN("Skipping {} config '{}': {}", kind, path, ec.message());
+					LOG_WARN("[core] Skipping config file kind={} path='{}' error='{}'", kind, path, ec.message());
 				}
 				else if (warnIfMissing)
 				{
-					LOG_WARN("Override config file not found: '{}'; using existing/default config", path);
+					LOG_WARN("[core] Override config file not found; using defaults path='{}'", path);
 				}
 				return false;
 			}
@@ -35,7 +35,7 @@ namespace netscope
 			{
 				if (warnIfMissing)
 				{
-					LOG_WARN("Override config file not found: '{}'; using existing/default config", path);
+					LOG_WARN("[core] Override config file not found; using defaults path='{}'", path);
 				}
 				return false;
 			}
@@ -159,7 +159,7 @@ namespace netscope
 			{
 				return;
 			}
-			LOG_INFO("Loading {} config: {}", kind, path);
+			LOG_INFO("[core] Loading config kind={} path='{}'", kind, path);
 			ApplyFile(config, path);
 			config.loadedConfigPath = NormalizeAbsoluteConfigPath(path);
 		};
@@ -196,7 +196,7 @@ namespace netscope
 			{
 				return std::nullopt;
 			}
-			LOG_INFO("Loading {} config: {}", kind, path);
+			LOG_INFO("[core] Loading config kind={} path='{}'", kind, path);
 			if (auto err = TryApplyFile(config, path, /*strict=*/true))
 			{
 				return err;
@@ -249,7 +249,7 @@ namespace netscope
 				return std::string("Configuration path is not a regular file: '") + path + "'";
 			}
 
-			LOG_INFO("Loading override config: {}", path);
+			LOG_INFO("[core] Loading config kind=override path='{}'", path);
 			if (auto err = TryApplyFile(config, path, /*strict=*/true))
 			{
 				return *err;
@@ -264,7 +264,7 @@ namespace netscope
 	{
 		if (auto err = TryApplyFile(config, path, /*strict=*/false))
 		{
-			LOG_ERROR("{}", *err);
+			LOG_ERROR("[core] Failed to apply config path='{}' error='{}'", path, *err);
 		}
 	}
 

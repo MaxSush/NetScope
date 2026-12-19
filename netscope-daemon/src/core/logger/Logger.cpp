@@ -1,4 +1,3 @@
-
 #include "Logger.h"
 #include <spdlog/sinks/rotating_file_sink.h>
 #include <spdlog/sinks/stdout_color_sinks.h>
@@ -12,6 +11,13 @@
 
 namespace
 {
+	constexpr const char* kConsolePattern = "[%Y-%m-%d %H:%M:%S][%^%l%$]%v";
+	constexpr const char* kFilePattern = "[%Y-%m-%d %H:%M:%S][%l]%v";
+
+	bool g_quietConsole = false;
+	spdlog::sink_ptr g_consoleSink;
+	spdlog::sink_ptr g_fileSink;
+
 	std::optional<spdlog::level::level_enum> ParseLogLevel(const std::string& level)
 	{
 		std::string lower = level;
@@ -37,13 +43,17 @@ namespace netscope
 	{
 		spdlog::drop("netscope");
 		auto logger = spdlog::stderr_color_mt("netscope");
-		logger->set_pattern("[%H:%M:%S] [%^%l%$] %v");
+		logger->set_pattern(kConsolePattern);
 
 #ifndef NDEBUG
 		logger->set_level(spdlog::level::trace);
 #else
 		logger->set_level(spdlog::level::info);
 #endif // !NDEBUG
+
+		g_quietConsole = false;
+		g_consoleSink = logger->sinks().empty() ? nullptr : logger->sinks().front();
+		g_fileSink.reset();
 
 		spdlog::set_default_logger(logger);
 	}
@@ -59,7 +69,7 @@ namespace netscope
 		const spdlog::level::level_enum targetLevel = parsed.value_or(spdlog::level::info);
 
 		auto consoleSink = std::make_shared<spdlog::sinks::stderr_color_sink_mt>();
-		consoleSink->set_pattern("[%H:%M:%S] [%^%l%$] %v");
+		consoleSink->set_pattern(kConsolePattern);
 		if (quietConsole)
 		{
 			consoleSink->set_level(targetLevel == spdlog::level::off ? spdlog::level::off : spdlog::level::err);
@@ -70,6 +80,7 @@ namespace netscope
 		}
 
 		std::vector<spdlog::sink_ptr> sinks{ consoleSink };
+		spdlog::sink_ptr fileSink;
 		std::string fileOpenError;
 
 		if (!logFilePath.empty())
@@ -88,16 +99,21 @@ namespace netscope
 				const size_t maxBytes = safeMb * 1024ULL * 1024ULL;
 
 				// Appends to existing log on restart (rotate_on_open defaults to false)
-				auto fileSink = std::make_shared<spdlog::sinks::rotating_file_sink_mt>(logFilePath, maxBytes, safeFiles);
-				fileSink->set_pattern("[%Y-%m-%d %H:%M:%S.%e] [t:%t] [%l] %v");
-				fileSink->set_level(targetLevel);
-				sinks.push_back(std::move(fileSink));
+				auto rotating = std::make_shared<spdlog::sinks::rotating_file_sink_mt>(logFilePath, maxBytes, safeFiles);
+				rotating->set_pattern(kFilePattern);
+				rotating->set_level(targetLevel);
+				fileSink = rotating;
+				sinks.push_back(std::move(rotating));
 			}
 			catch (const spdlog::spdlog_ex& ex)
 			{
 				fileOpenError = ex.what();
 			}
 		}
+
+		g_quietConsole = quietConsole;
+		g_consoleSink = consoleSink;
+		g_fileSink = std::move(fileSink);
 
 		auto logger = std::make_shared<spdlog::logger>("netscope", sinks.begin(), sinks.end());
 		logger->set_level(targetLevel);
@@ -109,11 +125,11 @@ namespace netscope
 
 		if (!parsed.has_value())
 		{
-			LOG_WARN("Unknown log_level '{}'; defaulting to 'info'", logLevel);
+			LOG_WARN("[core] Unknown log_level; using default requested='{}' effective=info", logLevel);
 		}
 		if (!fileOpenError.empty())
 		{
-			LOG_WARN("Failed to open log file '{}': {} — continuing with stderr logging only",
+			LOG_WARN("[core] Failed to open log file; continuing with stderr logging path='{}' error='{}'",
 				logFilePath, fileOpenError);
 		}
 	}
@@ -123,17 +139,29 @@ namespace netscope
 		auto parsed = ParseLogLevel(level);
 		if (!parsed.has_value())
 		{
-			spdlog::warn("Unknown log_level '{}'; keeping current log level", level);
+			LOG_WARN("[core] Unknown log_level; keeping current level requested='{}'", level);
 			return;
+		}
+
+		if (g_consoleSink)
+		{
+			if (g_quietConsole)
+			{
+				g_consoleSink->set_level(*parsed == spdlog::level::off ? spdlog::level::off : spdlog::level::err);
+			}
+			else
+			{
+				g_consoleSink->set_level(*parsed);
+			}
+		}
+		if (g_fileSink)
+		{
+			g_fileSink->set_level(*parsed);
 		}
 
 		if (auto logger = spdlog::default_logger())
 		{
 			logger->set_level(*parsed);
-			for (auto& sink : logger->sinks())
-			{
-				sink->set_level(*parsed);
-			}
 		}
 		else
 		{
@@ -147,6 +175,9 @@ namespace netscope
 		{
 			logger->flush();
 		}
+		g_consoleSink.reset();
+		g_fileSink.reset();
+		g_quietConsole = false;
 		spdlog::shutdown();
 	}
 }

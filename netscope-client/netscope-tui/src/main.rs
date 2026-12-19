@@ -128,7 +128,10 @@ fn require_existing_db_path(config: &ClientConfig) -> Result<PathBuf, String> {
             "Permission denied reading database {}: run with `sudo netscope-tui` for --offline / --dump-db (live mode works without sudo via daemon IPC)",
             p.display()
         )),
-        Err(err) => Err(format!("Failed to open database {}: {err}", db_path.display())),
+        Err(err) => Err(format!(
+            "Failed to open database {}: {err}",
+            db_path.display()
+        )),
     }
 }
 
@@ -222,8 +225,12 @@ async fn run_tui(
     while !app.should_quit {
         if app.take_history_reload_request() {
             if let Some(ipc_cmd_tx) = &cmd_tx {
-                if let Err(err) = ipc_cmd_tx.try_send(IpcCommand::FetchHistory(HistoryQuery::default())) {
-                    app.apply_history_result(Err(format!("Failed sending IPC history request: {err}")));
+                if let Err(err) =
+                    ipc_cmd_tx.try_send(IpcCommand::FetchHistory(HistoryQuery::default()))
+                {
+                    app.apply_history_result(Err(format!(
+                        "Failed sending IPC history request: {err}"
+                    )));
                 }
             } else if let Some(db_path) = &database_path {
                 let db_clone = db_path.clone();

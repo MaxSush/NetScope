@@ -32,6 +32,7 @@ namespace netscope::flow
 		void Refresh();
 		void RefreshIfExpired();
 		uint32_t ResolveRoute(const IPAddress& destination);
+		uint32_t ResolveRoute(const IPAddress& source, const IPAddress& destination);
 
 	private:
 		struct RouteCacheEntry
@@ -43,10 +44,17 @@ namespace netscope::flow
 		Steady_TimePoint Now() const;
 		void RefreshInterfacesLocked(Steady_TimePoint now) const;
 		void PurgeExpiredRoutesLocked(Steady_TimePoint now);
-		static uint32_t ResolveRouteKernel(const IPAddress& destination);
+		uint32_t ResolveLocalAddressLocked(const IPAddress& source) const;
+		uint32_t ResolveMulticastOrLinkLocalFallbackLocked(int af) const;
+		uint32_t ResolveRouteKernelCached(const IPAddress& destination) const;
 
 		mutable std::mutex m_mutex;
 		mutable std::unordered_map<uint32_t, std::string> m_cache;
+		mutable std::unordered_map<IPAddress, uint32_t> m_localAddresses;
+		mutable uint32_t m_bestMulticastV4Ifindex = 0;
+		mutable uint32_t m_bestMulticastV6Ifindex = 0;
+		mutable uint32_t m_cachedFallbackV4Ifindex = 0;
+		mutable uint32_t m_cachedFallbackV6Ifindex = 0;
 		std::unordered_map<IPAddress, RouteCacheEntry> m_routeCache;
 		mutable Steady_TimePoint m_cacheExpiresAt{};
 		Duration m_cacheTtl{ kDefaultCacheTtl };

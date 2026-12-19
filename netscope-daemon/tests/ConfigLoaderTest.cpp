@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <fstream>
 #include <cstdlib>
+#include <regex>
 #include <string>
 #include <vector>
 #include <unistd.h>
@@ -239,7 +240,7 @@ TEST_F(ConfigLoaderTest, RuntimeInfo_WritesAndFallsBackAtomically)
     data.instanceId = 13332973055911769412ULL; // > INT64_MAX
     data.socketPath = "/tmp/netscope.sock";
     data.databasePath = (m_tempDir / "netscope.db").string();
-    data.configPath = (m_tempDir / "netscope.dev.toml").string();
+    data.configPath = (m_tempDir / "netscope-config.dev.toml").string();
 
     const std::string primary = (m_tempDir / "run" / "runtime.toml").string();
     const std::string fallback = (m_tempDir / "fallback_runtime.toml").string();
@@ -466,4 +467,39 @@ health_log_interval_secs = -1
         auto res = ConfigLoader::LoadStrict(path, missingSys, std::string{});
         EXPECT_FALSE(res.HasValue());
     }
+}
+
+// 13. Logger writes structured [%Y-%m-%d %H:%M:%S][level][module] lines and propagates SetLevel
+TEST_F(ConfigLoaderTest, Logger_FormatsTimestampLevelAndModule)
+{
+    const std::string logPath = (m_tempDir / "logs" / "structured_format.log").string();
+    std::error_code ec;
+    fs::remove_all(m_tempDir / "logs", ec);
+
+    Logger::Configure(logPath, 5, 2, "info", /*quietConsole=*/true);
+    LOG_INFO("[netscope] Netscope v0.1.0 starting. db='netscope.db'");
+    LOG_INFO("[core] Loaded core module");
+    LOG_WARN("[ipc] Client disconnected fd=7");
+
+    Logger::SetLevel("warn");
+    LOG_INFO("[storage] Suppressed storage info");
+    LOG_WARN("[storage] Allowed storage warning");
+    Logger::Shutdown();
+
+    ASSERT_TRUE(fs::exists(logPath));
+    std::ifstream ifs(logPath);
+    std::vector<std::string> lines;
+    std::string line;
+    while (std::getline(ifs, line))
+    {
+        lines.push_back(line);
+    }
+
+    ASSERT_EQ(lines.size(), 4u);
+    EXPECT_TRUE(std::regex_match(lines[0], std::regex(R"(^\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\]\[info\]\[netscope\] Netscope v0\.1\.0 starting\. db='netscope\.db'$)")));
+    EXPECT_TRUE(std::regex_match(lines[1], std::regex(R"(^\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\]\[info\]\[core\] Loaded core module$)")));
+    EXPECT_TRUE(std::regex_match(lines[2], std::regex(R"(^\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\]\[warning\]\[ipc\] Client disconnected fd=7$)")));
+    EXPECT_TRUE(std::regex_match(lines[3], std::regex(R"(^\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\]\[warning\]\[storage\] Allowed storage warning$)")));
+
+    Logger::Initialize();
 }

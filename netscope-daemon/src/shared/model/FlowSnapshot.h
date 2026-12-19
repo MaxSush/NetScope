@@ -12,6 +12,28 @@
 
 namespace netscope::flow
 {
+	enum class InterfaceAttribution : uint8_t
+	{
+		UNKNOWN = 0,
+		EXACT = 1,
+		INFERRED = 2
+	};
+
+	inline constexpr const char* ToInterfaceAttributionString(InterfaceAttribution attribution)
+	{
+		switch (attribution)
+		{
+		case InterfaceAttribution::UNKNOWN:
+			return "UNKNOWN";
+		case InterfaceAttribution::EXACT:
+			return "EXACT";
+		case InterfaceAttribution::INFERRED:
+			return "INFERRED";
+		default:
+			return "UNKNOWN";
+		}
+	}
+
 	struct FlowSnapshot
 	{
 		FlowSnapshot(const NetworkEvent& event)
@@ -22,6 +44,9 @@ namespace netscope::flow
 			pid = event.pid;
 			terminationInfo = event.close;
 			ifindex = event.ifindex;
+			interfaceAttribution = (event.ifindex != 0)
+				? InterfaceAttribution::EXACT
+				: InterfaceAttribution::UNKNOWN;
 		}
 
 		uint64_t flow_id = 0;
@@ -48,6 +73,18 @@ namespace netscope::flow
 		FlowTerminationInfo terminationInfo{};
 
 		uint32_t ifindex = 0;
+		InterfaceAttribution interfaceAttribution = InterfaceAttribution::UNKNOWN;
+		bool routeResolutionAttempted = false;
+
+		inline bool HasExactInterface() const
+		{
+			return ifindex != 0 && interfaceAttribution == InterfaceAttribution::EXACT;
+		}
+
+		inline bool HasInferredInterface() const
+		{
+			return ifindex != 0 && interfaceAttribution == InterfaceAttribution::INFERRED;
+		}
 
 		inline bool IsIdle(Duration timeout) const
 		{

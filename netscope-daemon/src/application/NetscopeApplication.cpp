@@ -88,7 +88,7 @@ NetscopeApplication::NetscopeApplication(std::function<void()> onUnhealthy)
 
 		if (auto qRes = m_queryProvider.Open(Config::Get().databasePath); !qRes)
 		{
-			LOG_ERROR("Failed to open read-only IPC query connection '{}': {}",
+			LOG_ERROR("[application] Failed to open read-only IPC query connection path='{}' error='{}'",
 				Config::Get().databasePath, qRes.message);
 			m_database.Close();
 			return false;
@@ -96,7 +96,8 @@ NetscopeApplication::NetscopeApplication(std::function<void()> onUnhealthy)
 
 		if (!m_capture.Initialize())
 		{
-			LOG_ERROR("Error starting Capture Runtime");
+			LOG_ERROR("[application] Failed to initialize packet capture runtime bpf='{}'",
+				Config::Get().bpfObjectPath);
 			m_queryProvider.Close();
 			m_database.Close();
 			return false;
@@ -108,7 +109,8 @@ NetscopeApplication::NetscopeApplication(std::function<void()> onUnhealthy)
 		m_hostnameAvailable = m_hostnameLoader.Load();
 		if(!m_hostnameAvailable)
 		{
-			LOG_WARN("Hostname capture unavailable — continuing without it");
+			LOG_WARN("[application] Hostname capture unavailable; continuing without passive DNS/SNI path='{}'",
+				Config::Get().hostnameBpfObjectPath);
 		}
 
 		m_running.store(true, std::memory_order_release);
@@ -127,7 +129,6 @@ NetscopeApplication::NetscopeApplication(std::function<void()> onUnhealthy)
 			{
 				while (m_dispatcher.Run())
 				{
-					LOG_TRACE("Dispatcher tick");
 				}
 			});
 
@@ -138,8 +139,6 @@ NetscopeApplication::NetscopeApplication(std::function<void()> onUnhealthy)
 				// Run initial tick immediately so recovered processes that exited during startup seeding are detected
 				while (m_running.load(std::memory_order_acquire))
 				{
-					LOG_TRACE("LifecycleScheduler tick");
-
 					m_lifecycleScheduler.Process();
 					m_ipcServer.SetActiveFlowCount(static_cast<uint32_t>(m_flowManager.ActiveFlowCount()));
 
@@ -222,14 +221,16 @@ NetscopeApplication::NetscopeApplication(std::function<void()> onUnhealthy)
 		if (auto rtPath = WriteRuntimeInfo(rtInfo))
 		{
 			m_writtenRuntimePath = *rtPath;
-			LOG_INFO("Runtime info written to {}", *rtPath);
+			LOG_INFO("[application] Runtime info written path='{}'", *rtPath);
 		}
 		else
 		{
 			m_writtenRuntimePath.clear();
-			LOG_WARN("Failed to write daemon runtime info file");
+			LOG_WARN("[application] Failed to write daemon runtime info file");
 		}
 
+		LOG_INFO("[application] Daemon started instance_id={} pid={} hostname_capture={}",
+			m_instanceId, static_cast<uint32_t>(getpid()), m_hostnameAvailable);
 		return true;
 	}
 
@@ -239,6 +240,8 @@ NetscopeApplication::NetscopeApplication(std::function<void()> onUnhealthy)
 		{
 			return;
 		}
+
+		LOG_INFO("[application] Stopping daemon instance_id={}", m_instanceId);
 
 		{
 			std::lock_guard lock(m_stopMutex);
@@ -298,6 +301,14 @@ NetscopeApplication::NetscopeApplication(std::function<void()> onUnhealthy)
 		{
 			std::error_code ec;
 			std::filesystem::remove(m_writtenRuntimePath, ec);
+			if (ec)
+			{
+				LOG_WARN("[application] Failed to remove runtime info path='{}' error='{}'", m_writtenRuntimePath, ec.message());
+			}
+			else
+			{
+				LOG_DEBUG("[application] Removed runtime info path='{}'", m_writtenRuntimePath);
+			}
 			m_writtenRuntimePath.clear();
 		}
 		m_queryProvider.Close();
@@ -308,7 +319,7 @@ NetscopeApplication::NetscopeApplication(std::function<void()> onUnhealthy)
 		{
 			if (!m_persistenceService.WaitForCompletion(Config::Get().shutdownDrainTimeout))
 			{
-				LOG_ERROR("Persistence drain exceeded {}ms deadline; waiting for safe worker exit before closing DB",
+				LOG_ERROR("[application] Persistence drain exceeded deadline; waiting for worker exit timeout_ms={}",
 					Config::Get().shutdownDrainTimeout.count());
 			}
 			m_persistenceServiceThread.join();
@@ -319,7 +330,7 @@ NetscopeApplication::NetscopeApplication(std::function<void()> onUnhealthy)
 			auto ck = m_database.CheckpointWal();
 			if (!ck) 
 			{
-				LOG_WARN("WAL checkpoint on stop failed: {}", ck.message);
+				LOG_WARN("[application] WAL checkpoint on stop failed error='{}'", ck.message);
 			}
 			m_database.Close();
 		}
@@ -347,7 +358,7 @@ NetscopeApplication::NetscopeApplication(std::function<void()> onUnhealthy)
 	void NetscopeApplication::LogHealthSummary(const char* phase, const RuntimeHealthSnapshot& snap) const
 	{
 		LOG_INFO(
-			"Health summary ({}): ringbuf_drops={} userspace_drops={} active_flows={} "
+			"[application] Health summary ({}): ringbuf_drops={} userspace_drops={} active_flows={} "
 			"raw_queue={}/{}(hwm={},pushed={},dropped={}) "
 			"ipc_clients={} ipc_queue={}/{}(hwm={},dropped={},events={},overflows={},slow_disconnects={}) "
 			"persistence={} persist_queue={}/{}(hwm={},dropped={},batches={},raw={},coalesced={},retries={},retention={}/{})",
@@ -383,10 +394,11 @@ NetscopeApplication::NetscopeApplication(std::function<void()> onUnhealthy)
 
 	bool netscope::NetscopeApplication::InitializeDatabase()
 	{
-		auto res = m_database.Open(Config::Get().databasePath);
+		const std::string& dbPath = Config::Get().databasePath;
+		auto res = m_database.Open(dbPath);
 		if (!res)
 		{
-			LOG_ERROR(res.message);
+			LOG_ERROR("[application] Failed to open database path='{}' error='{}'", dbPath, res.message);
 			return false;
 		}
 
@@ -395,9 +407,10 @@ NetscopeApplication::NetscopeApplication(std::function<void()> onUnhealthy)
 		res = schema.Initialize(m_database);
 		if (!res)
 		{
-			LOG_ERROR(res.message);
+			LOG_ERROR("[application] Failed to initialize database schema path='{}' error='{}'", dbPath, res.message);
 			return false;
 		}
+		LOG_INFO("[application] Database initialized path='{}'", dbPath);
 		return true;
 	}
 
@@ -418,32 +431,47 @@ NetscopeApplication::NetscopeApplication(std::function<void()> onUnhealthy)
 		auto txRes = m_database.BeginTransaction();
 		if (!txRes)
 		{
-			LOG_ERROR("Failed to start startup state transaction: {}", txRes.message);
+			LOG_ERROR("[application] Failed to begin startup state transaction error='{}'", txRes.message);
 			return false;
 		}
 
 		bool ok = true;
-		ok = ok && static_cast<bool>(appState.Set("instance_id", std::to_string(m_instanceId)));
-		ok = ok && static_cast<bool>(appState.Set("committed_watermark", "0"));
-		ok = ok && static_cast<bool>(appState.Set("daemon_pid", std::to_string(getpid())));
-		ok = ok && static_cast<bool>(appState.Set("started_at", std::to_string(ToUnixMilliseconds(System_Clock::now()))));
+		auto setState = [&](const char* key, const std::string& value)
+		{
+			if (!ok)
+			{
+				return;
+			}
+			auto res = appState.Set(key, value);
+			if (!res)
+			{
+				LOG_ERROR("[application] Failed to persist startup app_state key='{}' error='{}'", key, res.message);
+				ok = false;
+			}
+		};
+
+		setState("instance_id", std::to_string(m_instanceId));
+		setState("committed_watermark", "0");
+		setState("daemon_pid", std::to_string(getpid()));
+		setState("started_at", std::to_string(ToUnixMilliseconds(System_Clock::now())));
 
 		if (ok)
 		{
 			auto staleRes = flowRepo.CloseStaleFlows(CloseReason::DAEMON_RESTARTED);
 			if (!staleRes)
 			{
-				LOG_ERROR("Failed to close stale flows on startup: {}", staleRes.message);
+				LOG_ERROR("[application] Failed to close stale flows on startup error='{}'", staleRes.message);
 				ok = false;
 			}
 		}
 
+		size_t closedStaleProcesses = 0;
 		if (ok)
 		{
 			auto openProcs = procRepo.GetOpenProcesses();
 			if (!openProcs.HasValue())
 			{
-				LOG_ERROR("Failed to query open processes on startup: {}", openProcs.Error().message);
+				LOG_ERROR("[application] Failed to query open processes on startup error='{}'", openProcs.Error().message);
 				ok = false;
 			}
 			else
@@ -461,10 +489,12 @@ NetscopeApplication::NetscopeApplication(std::function<void()> onUnhealthy)
 						auto closeRes = procRepo.CloseProcessById(rec.processId, nowMs);
 						if (!closeRes)
 						{
-							LOG_ERROR("Failed to close stale process_id={}: {}", rec.processId, closeRes.message);
+							LOG_ERROR("[application] Failed to close stale process process_id={} pid={} error='{}'",
+								rec.processId, rec.info.pid, closeRes.message);
 							ok = false;
 							break;
 						}
+						++closedStaleProcesses;
 					}
 				}
 			}
@@ -474,12 +504,12 @@ NetscopeApplication::NetscopeApplication(std::function<void()> onUnhealthy)
 		{
 			m_database.Rollback();
 			m_survivingProcesses.clear();
-			LOG_ERROR("Failed startup crash-recovery reconciliation");
+			LOG_ERROR("[application] Failed startup crash-recovery reconciliation instance_id={}", m_instanceId);
 			return false;
 		}
 
-		LOG_INFO("Crash-recovery complete: {} surviving process(es) seeded for continued tracking",
-			m_survivingProcesses.size());
+		LOG_INFO("[application] Crash-recovery complete instance_id={} surviving_processes={} stale_processes_closed={}",
+			m_instanceId, m_survivingProcesses.size(), closedStaleProcesses);
 		return true;
 	}
 }

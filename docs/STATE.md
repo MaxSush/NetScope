@@ -1,17 +1,25 @@
 # NetScope Current State Snapshot
 
-> Updated for Phase 4 production readiness (`linux-release`, CLI/IPv6/TTL hardening, `netscope:netscope` systemd
-> service, `.deb` packaging + `conffiles`, runtime health telemetry, and benchmark/soak verification).
+> Current architecture contracts, verified platform status, and release roadmap.
 
-## Phase Status
+## Implementation & Release Status
 
-- **Phase 0 – Phase 2 (`netscope-daemon`):** ✅ Complete (eBPF capture, `/proc` hierarchy + UID resolution, SQLite v5 WAL persistence, `SQLiteQueryProvider`, crash recovery, UDS IPC v4 server with `SO_PEERCRED` isolation & chunked RPC, `RuntimeInfo` discovery).
-- **Phase 3 (`netscope-core` + `netscope-tui`):** ✅ Complete (Phases 3.1–3.7 + Option B multi-user isolation verified live under `User=netscope` + `CAP_SYS_PTRACE`).
-- **Phase 4 (Production Hardening, `systemd`, `.deb` Packaging & Benchmarks):** ✅ Complete (`linux-release` preset,
-  CLI/IPv6-UDP/`InterfaceResolver` TTL hardening, `netscope:netscope` `systemd` unit, validated `.deb` package +
-  `conffiles`, runtime queue/drop telemetry, daemon/TUI test suites, and `5.10 Gbps` zero-drop / `9.79 Gbps` 120s soak
-  benchmarks all verified).
-- **Phase 5 (`netscope-desktop`):** ⏳ Next (Tauri 2 + React + TypeScript desktop UI consuming `netscope-core`).
+- **Daemon (`netscoped`, C++17 / eBPF):** ✅ Implemented & verified on Ubuntu 24.04 LTS (eBPF capture, `/proc`
+  hierarchy + UID resolution, SQLite v5 WAL persistence, `SQLiteQueryProvider`, crash recovery, UDS IPC v4 server with
+  `SO_PEERCRED` isolation & chunked RPC, `RuntimeInfo` discovery, health/load telemetry).
+- **Terminal Client (`netscope-core` + `netscope-tui`, Rust):** ✅ Implemented & verified on Ubuntu 24.04 LTS (IPC v4
+  codec & async Tokio client, read-only SQLite v5 reader, UID-isolated 4-tab `ratatui` TUI, zero-flag runtime
+  discovery).
+- **Production Hardening, `systemd`, `.deb` Packaging & Benchmarks:** ✅ Verified on Ubuntu 24.04 LTS (`linux-release`
+  preset, strict CLI/config validation, IPv6-UDP & `InterfaceResolver` TTL hardening, `netscope:netscope` `systemd`
+  unit, validated `.deb` package + `conffiles`, daemon/TUI test suites, and `5.10 Gbps` zero-drop / `9.79 Gbps` 120s
+  soak benchmarks).
+- **`v0.1.0` Pre-Release:** 🔄 Next — expand packaging and compatibility testing across major Debian-based Linux
+  distributions and publish `v0.1.0` `.deb` release artifacts.
+- **`v1.0.0` Stable Release:** ⏳ Planned — complete full stability validation and ship Daemon + TUI (`netscoped` +
+  `netscope-tui`) as `v1.0.0`.
+- **Desktop UI (`netscope-desktop`):** ⏳ Future — Tauri 2 + React + TypeScript desktop UI consuming `netscope-core`
+  (planned post-`v1.0.0`).
 
 ---
 
@@ -35,4 +43,3 @@
 - `packaging/`: Debian package builder (`build-deb.sh`) and `debian/{conffiles,postinst,prerm,postrm}`.
 - `netscope-client/netscope-core/`: Reusable Rust library crate (zero UI dependencies).
 - `netscope-client/netscope-tui/`: 4-tab `ratatui` monitor (`netscope-tui --refresh-ms --offline --dump-db`).
-- `netscope-client/netscope-desktop/`: Directory ready for Phase 5 Tauri 2 + React frontend.

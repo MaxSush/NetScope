@@ -105,7 +105,7 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, app: &App) {
 
     let block = Block::default()
         .borders(Borders::ALL)
-        .border_style(Style::default().fg(Color::DarkGray));
+        .border_style(theme::border_style(false));
 
     let paragraph = Paragraph::new(vec![Line::from(line1_spans), line2]).block(block);
     frame.render_widget(paragraph, area);

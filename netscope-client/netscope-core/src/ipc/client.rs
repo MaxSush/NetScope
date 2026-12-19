@@ -102,7 +102,8 @@ impl IpcClient {
         // Only pre-load DB before DAEMON_HELLO when running as root (admin); unprivileged clients
         // authenticate via SO_PEERCRED on connect and bootstrap via UID-scoped SNAPSHOT_REQ.
         if crate::net::current_euid() == 0
-            && let Ok(Some(snap)) = load_snapshot_async(self.config.database_path.clone(), None).await
+            && let Ok(Some(snap)) =
+                load_snapshot_async(self.config.database_path.clone(), None).await
         {
             cursor.instance_id = Some(snap.instance_id);
             cursor.last_seq = snap.committed_watermark;
@@ -315,10 +316,9 @@ impl IpcClient {
         let uid_filter = (!hello.is_admin).then_some(hello.client_uid);
 
         if !cursor.force_snapshot
-            && let Some(snap) =
-                load_snapshot_async(self.config.database_path.clone(), uid_filter)
-                    .await?
-                    .filter(|s| s.instance_id == hello.instance_id)
+            && let Some(snap) = load_snapshot_async(self.config.database_path.clone(), uid_filter)
+                .await?
+                .filter(|s| s.instance_id == hello.instance_id)
         {
             let watermark = snap.committed_watermark;
             cursor.instance_id = Some(snap.instance_id);
@@ -905,9 +905,11 @@ mod tests {
                 .await
                 .unwrap();
 
-                conn.write_all(&encode_frame(&WireFrame::Shutdown(ShutdownReason::Normal)).unwrap())
-                    .await
-                    .unwrap();
+                conn.write_all(
+                    &encode_frame(&WireFrame::Shutdown(ShutdownReason::Normal)).unwrap(),
+                )
+                .await
+                .unwrap();
             }
 
             // Connection 2 verifies cursor advanced cleanly to 16 (no stale replay from 12)!

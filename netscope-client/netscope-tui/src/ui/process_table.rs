@@ -59,6 +59,7 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
             Block::default()
                 .borders(Borders::ALL)
                 .border_style(theme::border_style(focused))
+                .title_style(theme::title_style(focused))
                 .title(title),
         )
         .row_highlight_style(theme::selected_row_style())

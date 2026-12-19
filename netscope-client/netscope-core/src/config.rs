@@ -327,7 +327,7 @@ mod tests {
         "#;
 
         let mut cfg = ClientConfig::default();
-        cfg.apply_toml_str(sample, Path::new("netscope.dev.toml"))
+        cfg.apply_toml_str(sample, Path::new("netscope-config.dev.toml"))
             .unwrap();
 
         assert_eq!(

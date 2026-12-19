@@ -1,0 +1,264 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1240" height="1520" viewBox="0 0 1240 1520" role="img"
+     aria-labelledby="title desc">
+    <title id="title">NetScope System Architecture</title>
+    <desc id="desc">Classic light-mode ASCII-style architecture diagram of NetScope: Linux Kernel Space (eBPF),
+        User-Space Daemon (netscoped), and Rust Client Workspace (netscope-client).
+    </desc>
+
+    <defs>
+        <style>
+            .mono { font-family: "JetBrains Mono", "Cascadia Mono", "Consolas", "Liberation Mono", "DejaVu Sans Mono",
+            Menlo, monospace; font-size: 13px; fill: #1f2937; }
+            .hdr { font-family: "JetBrains Mono", "Cascadia Mono", "Consolas", "Liberation Mono", "DejaVu Sans Mono",
+            Menlo, monospace; font-size: 13.5px; font-weight: 700; fill: #111827; letter-spacing: 0.5px; }
+            .box-title { font-family: "JetBrains Mono", "Cascadia Mono", "Consolas", "Liberation Mono", "DejaVu Sans
+            Mono", Menlo, monospace; font-size: 13px; font-weight: 700; fill: #111827; }
+            .rule { stroke: #1f2937; stroke-width: 1.25; fill: none; }
+            .wire { stroke: #1f2937; stroke-width: 1.25; fill: none; }
+            .box { fill: #ffffff; stroke: #1f2937; stroke-width: 1.25; }
+        </style>
+
+        <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7"
+                orient="auto-start-reverse">
+            <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#1f2937"/>
+        </marker>
+    </defs>
+
+    <!-- Pure light background -->
+    <rect x="0" y="0" width="1240" height="1520" fill="#ffffff"/>
+
+    <!-- =================================================================== -->
+    <!-- LINUX KERNEL SPACE (eBPF)                                           -->
+    <!-- =================================================================== -->
+    <line x1="24" y1="24" x2="1216" y2="24" class="rule"/>
+    <line x1="24" y1="28" x2="1216" y2="28" class="rule"/>
+    <text x="620" y="48" text-anchor="middle" class="hdr">LINUX KERNEL SPACE (eBPF)</text>
+    <line x1="24" y1="60" x2="1216" y2="60" class="rule"/>
+    <line x1="24" y1="64" x2="1216" y2="64" class="rule"/>
+
+    <!-- Left: Socket & Process Probes -->
+    <text x="40" y="88" class="box-title">Socket &amp; Process Probes</text>
+    <line x1="48" y1="95" x2="48" y2="205" class="wire"/>
+    <!-- Column 1 -->
+    <line x1="48" y1="108" x2="62" y2="108" class="wire"/>
+    <text x="68" y="112" class="mono">fentry/tcp_sendmsg</text>
+    <line x1="48" y1="128" x2="62" y2="128" class="wire"/>
+    <text x="68" y="132" class="mono">fentry/udp_sendmsg</text>
+    <line x1="48" y1="148" x2="62" y2="148" class="wire"/>
+    <text x="68" y="152" class="mono">fentry/udpv6_sendmsg</text>
+    <line x1="48" y1="168" x2="62" y2="168" class="wire"/>
+    <text x="68" y="172" class="mono">fentry/tcp_set_state</text>
+
+    <!-- Column 2 -->
+    <line x1="274" y1="95" x2="274" y2="168" class="wire"/>
+    <line x1="274" y1="108" x2="288" y2="108" class="wire"/>
+    <text x="294" y="112" class="mono">fexit/tcp_recvmsg</text>
+    <line x1="274" y1="128" x2="288" y2="128" class="wire"/>
+    <text x="294" y="132" class="mono">fexit/udp_recvmsg</text>
+    <line x1="274" y1="148" x2="288" y2="148" class="wire"/>
+    <text x="294" y="152" class="mono">fexit/udpv6_recvmsg</text>
+    <line x1="274" y1="168" x2="288" y2="168" class="wire"/>
+    <text x="294" y="172" class="mono">tp_btf/sched_process_exit</text>
+
+    <!-- Lock-free kernel Ring Buffer -->
+    <line x1="48" y1="205" x2="78" y2="205" class="wire" marker-end="url(#arrow)"/>
+    <text x="86" y="209" class="mono">Lock-free kernel Ring Buffer (network events)</text>
+    <line x1="94" y1="216" x2="94" y2="266" class="wire"/>
+    <line x1="94" y1="226" x2="116" y2="226" class="wire" marker-end="url(#arrow)"/>
+    <text x="124" y="230" class="mono">Exit-Tracked PID map</text>
+    <line x1="94" y1="246" x2="116" y2="246" class="wire" marker-end="url(#arrow)"/>
+    <text x="124" y="250" class="mono">Kernel-Drop counter map</text>
+    <line x1="94" y1="266" x2="116" y2="266" class="wire" marker-end="url(#arrow)"/>
+    <text x="124" y="270" class="mono">Ring Buffer (packet, close &amp; exit stream)</text>
+
+    <!-- Right: Traffic Control (TC) Packet Classifiers -->
+    <text x="720" y="88" class="box-title">Traffic Control (TC) Packet Classifiers</text>
+    <line x1="728" y1="95" x2="728" y2="128" class="wire"/>
+    <line x1="728" y1="108" x2="742" y2="108" class="wire"/>
+    <text x="748" y="112" class="mono">SEC("tc") ingress (Passive DNS)</text>
+    <line x1="728" y1="128" x2="742" y2="128" class="wire"/>
+    <text x="748" y="132" class="mono">SEC("tc") egress (TLS SNI)</text>
+
+    <line x1="870" y1="138" x2="870" y2="176" class="wire"/>
+    <line x1="870" y1="156" x2="892" y2="156" class="wire" marker-end="url(#arrow)"/>
+    <text x="900" y="160" class="mono">Connection-to-SNI map</text>
+    <line x1="870" y1="176" x2="892" y2="176" class="wire" marker-end="url(#arrow)"/>
+    <text x="900" y="180" class="mono">Ring Buffer (hostnames)</text>
+
+    <!-- Kernel -> Daemon boundary lines -->
+    <line x1="250" y1="276" x2="250" y2="300" class="wire"/>
+    <line x1="870" y1="188" x2="870" y2="300" class="wire"/>
+
+    <!-- =================================================================== -->
+    <!-- USER-SPACE DAEMON (netscoped, C++17)                                -->
+    <!-- =================================================================== -->
+    <line x1="24" y1="300" x2="1216" y2="300" class="rule"/>
+    <line x1="24" y1="304" x2="1216" y2="304" class="rule"/>
+    <text x="560" y="325" text-anchor="middle" class="hdr">USER-SPACE DAEMON (netscoped, C++17)</text>
+    <line x1="24" y1="336" x2="1216" y2="336" class="rule"/>
+    <line x1="24" y1="340" x2="1216" y2="340" class="rule"/>
+
+    <!-- Cross-boundary wires -->
+    <path d="M 250 340 L 250 356 L 520 356 L 520 374" class="wire" marker-end="url(#arrow)"/>
+    <line x1="870" y1="340" x2="870" y2="374" class="wire" marker-end="url(#arrow)"/>
+
+    <!-- Row 1: Capture Runtime (Middle) & Hostname Capture (Right Block 1) -->
+    <rect x="390" y="376" width="260" height="62" class="box"/>
+    <text x="520" y="397" text-anchor="middle" class="box-title">Capture Runtime</text>
+    <text x="520" y="415" text-anchor="middle" class="mono">(Non-Blocking Ring</text>
+    <text x="520" y="431" text-anchor="middle" class="mono">Buffer Poller)</text>
+
+    <rect x="740" y="376" width="260" height="62" class="box"/>
+    <text x="870" y="401" text-anchor="middle" class="box-title">Hostname Capture</text>
+    <text x="870" y="421" text-anchor="middle" class="mono">(DNS &amp; TLS SNI parser)</text>
+
+    <!-- Row 2: Bounded Event Queue (Middle + Left Info) & DnsCache + RdnsResolver (Right Blocks 2 & 3) -->
+    <line x1="520" y1="438" x2="520" y2="466" class="wire" marker-end="url(#arrow)"/>
+    <text x="40" y="489" class="mono">(drop &amp; high-watermark</text>
+    <text x="40" y="507" class="mono">telemetry)</text>
+    <line x1="142" y1="503" x2="386" y2="503" class="wire" marker-end="url(#arrow)"/>
+
+    <rect x="390" y="468" width="260" height="50" class="box"/>
+    <text x="520" y="497" text-anchor="middle" class="box-title">Bounded Event Queue</text>
+
+    <line x1="870" y1="438" x2="870" y2="466" class="wire" marker-end="url(#arrow)"/>
+    <rect x="740" y="468" width="260" height="68" class="box"/>
+    <text x="870" y="490" text-anchor="middle" class="box-title">DnsCache</text>
+    <text x="870" y="509" text-anchor="middle" class="mono">(bounded LRU cache:</text>
+    <text x="870" y="526" text-anchor="middle" class="mono">IP -&gt; domain)</text>
+
+    <rect x="1034" y="468" width="174" height="68" class="box"/>
+    <text x="1121" y="491" text-anchor="middle" class="box-title">RdnsResolver</text>
+    <text x="1121" y="510" text-anchor="middle" class="mono">(async rDNS</text>
+    <text x="1121" y="526" text-anchor="middle" class="mono">fallback)</text>
+    <line x1="1034" y1="502" x2="1004" y2="502" class="wire" marker-end="url(#arrow)"/>
+
+    <!-- Row 3: Processing Pipeline (Middle + Left Info) -->
+    <line x1="520" y1="518" x2="520" y2="554" class="wire" marker-end="url(#arrow)"/>
+
+    <text x="40" y="576" class="mono">PID + start-time key</text>
+    <text x="40" y="593" class="mono">(anti-PID-reuse), owner UID</text>
+    <text x="40" y="610" class="mono">&amp; same-exe ancestor tree</text>
+    <line x1="258" y1="606" x2="386" y2="606" class="wire" marker-end="url(#arrow)"/>
+
+    <text x="40" y="632" class="mono">Per-socket counters, states</text>
+    <text x="40" y="649" class="mono">&amp; missing NIC lookup</text>
+    <line x1="230" y1="645" x2="386" y2="645" class="wire" marker-end="url(#arrow)"/>
+    <text x="40" y="666" class="mono">(unconnected UDP/QUIC)</text>
+
+    <rect x="390" y="556" width="260" height="114" class="box"/>
+    <text x="520" y="578" text-anchor="middle" class="box-title">Processing Pipeline</text>
+    <text x="408" y="601" class="mono">1. Process Lineage</text>
+    <text x="432" y="618" class="mono">&amp; UID Probe</text>
+    <text x="408" y="641" class="mono">2. Flow Engine &amp;</text>
+    <text x="432" y="658" class="mono">Route Lookup</text>
+
+    <!-- Row 4: Periodic Lifecycle (Left) & Serialized Event Coordinator (Middle) -->
+    <rect x="40" y="704" width="264" height="74" class="box"/>
+    <text x="172" y="727" text-anchor="middle" class="box-title">Periodic Lifecycle</text>
+    <text x="172" y="747" text-anchor="middle" class="mono">(idle/exit sweeps</text>
+    <text x="172" y="764" text-anchor="middle" class="mono">&amp; health logs)</text>
+    <line x1="304" y1="741" x2="352" y2="741" class="wire" marker-end="url(#arrow)"/>
+
+    <line x1="520" y1="670" x2="520" y2="702" class="wire" marker-end="url(#arrow)"/>
+    <rect x="356" y="704" width="356" height="74" class="box"/>
+    <text x="534" y="727" text-anchor="middle" class="box-title">Serialized Event Coordinator</text>
+    <text x="374" y="748" class="mono">• Single global event sequence</text>
+    <text x="374" y="766" class="mono">• Emits parents strictly pre-flow</text>
+
+    <!-- Row 5: Persistence Engine & Binary IPC Server (v4) -->
+    <path d="M 465 778 L 465 802 L 400 802 L 400 822" class="wire" marker-end="url(#arrow)"/>
+    <path d="M 605 778 L 605 802 L 790 802 L 790 822" class="wire" marker-end="url(#arrow)"/>
+    <line x1="870" y1="536" x2="870" y2="822" class="wire" marker-end="url(#arrow)"/>
+
+    <rect x="220" y="824" width="360" height="122" class="box"/>
+    <text x="400" y="848" text-anchor="middle" class="box-title">Persistence Engine</text>
+    <text x="238" y="871" class="mono">• Coalesced batch writes</text>
+    <text x="238" y="891" class="mono">• Rollback-safe retry logic</text>
+    <text x="238" y="911" class="mono">• Live hourly &amp; daily rollups</text>
+    <text x="238" y="931" class="mono">• Schema v5 &amp; data retention</text>
+
+    <rect x="690" y="824" width="390" height="142" class="box"/>
+    <text x="885" y="848" text-anchor="middle" class="box-title">Binary IPC Server (v4)</text>
+    <text x="708" y="871" class="mono">• epoll Unix Domain Socket</text>
+    <text x="708" y="891" class="mono">• SO_PEERCRED per-UID isolation</text>
+    <text x="708" y="911" class="mono">• Bounded replay buffer</text>
+    <text x="708" y="931" class="mono">• Chunked snapshot/history RPCs</text>
+    <text x="708" y="951" class="mono">• Slow-client backpressure guard</text>
+
+    <!-- Row 6: Runtime Metadata File (Left), SQLite WAL (Middle), Shared Unix Socket (Right) -->
+    <!-- Daemon Startup label -->
+    <text x="180" y="1014" text-anchor="middle" class="mono">(Daemon Startup)</text>
+    <rect x="40" y="1022" width="280" height="86" class="box"/>
+    <text x="180" y="1046" text-anchor="middle" class="box-title">Runtime Metadata File</text>
+    <text x="180" y="1066" text-anchor="middle" class="mono">Auto-discovery (0644)</text>
+    <text x="180" y="1086" text-anchor="middle" class="mono">paths for UI; removed on stop</text>
+
+    <!-- Persistence -> SQLite WAL -->
+    <line x1="460" y1="946" x2="460" y2="1018" class="wire" marker-end="url(#arrow)"/>
+
+    <!-- Read-only WAL query (clean elbow) -->
+    <path d="M 596 1022 L 596 994 L 770 994 L 770 970" class="wire" marker-end="url(#arrow)"/>
+    <text x="683" y="986" text-anchor="middle" class="mono">Read-only WAL query</text>
+
+    <!-- Middle: SQLite WAL (0600) -->
+    <rect x="376" y="1022" width="280" height="86" class="box"/>
+    <text x="516" y="1048" text-anchor="middle" class="box-title">SQLite WAL (0600)</text>
+    <text x="516" y="1070" text-anchor="middle" class="mono">private DB;</text>
+    <text x="516" y="1088" text-anchor="middle" class="mono">netscope-owned</text>
+
+    <!-- IPC Server -> Shared Unix Socket -->
+    <line x1="920" y1="966" x2="920" y2="1018" class="wire" marker-end="url(#arrow)"/>
+
+    <!-- Right: Shared Unix Socket -->
+    <rect x="780" y="1022" width="280" height="86" class="box"/>
+    <text x="920" y="1046" text-anchor="middle" class="box-title">Shared Unix Socket</text>
+    <text x="920" y="1066" text-anchor="middle" class="mono">(0666; SO_PEERCRED</text>
+    <text x="920" y="1086" text-anchor="middle" class="mono">enforces UID scope)</text>
+
+    <!-- Collector Bus -> Rust Client Workspace -->
+    <path d="M 180 1112 L 180 1144 L 920 1144 L 920 1112" class="wire"/>
+    <line x1="180" y1="1126" x2="180" y2="1112" class="wire" marker-end="url(#arrow)"/>
+    <line x1="516" y1="1144" x2="516" y2="1112" class="wire" marker-end="url(#arrow)"/>
+    <line x1="920" y1="1126" x2="920" y2="1112" class="wire" marker-end="url(#arrow)"/>
+    <line x1="620" y1="1144" x2="620" y2="1164" class="wire"/>
+
+    <!-- =================================================================== -->
+    <!-- RUST CLIENT WORKSPACE (netscope-client/)                            -->
+    <!-- =================================================================== -->
+    <line x1="24" y1="1164" x2="1216" y2="1164" class="rule"/>
+    <line x1="24" y1="1168" x2="1216" y2="1168" class="rule"/>
+    <text x="620" y="1189" text-anchor="middle" class="hdr">RUST CLIENT WORKSPACE (netscope-client/)</text>
+    <line x1="24" y1="1200" x2="1216" y2="1200" class="rule"/>
+    <line x1="24" y1="1204" x2="1216" y2="1204" class="rule"/>
+
+    <line x1="620" y1="1204" x2="620" y2="1226" class="wire" marker-end="url(#arrow)"/>
+
+    <!-- netscope-core -->
+    <rect x="270" y="1230" width="700" height="114" class="box"/>
+    <text x="620" y="1254" text-anchor="middle" class="box-title">netscope-core</text>
+    <text x="296" y="1277" class="mono">• Zero-flag daemon &amp; runtime discovery</text>
+    <text x="296" y="1296" class="mono">• Async binary IPC client (auto-reconnect &amp; resync)</text>
+    <text x="296" y="1315" class="mono">• Read-only SQLite v5 WAL snapshot &amp; history reader</text>
+    <text x="296" y="1334" class="mono">• Process hierarchy builder &amp; 60s rate/sparklines</text>
+
+    <!-- Split to TUI & Desktop -->
+    <path d="M 620 1344 L 620 1364 L 440 1364 L 440 1384" class="wire" marker-end="url(#arrow)"/>
+    <path d="M 620 1364 L 800 1364 L 800 1384" class="wire" marker-end="url(#arrow)"/>
+
+    <text x="440" y="1404" text-anchor="middle" class="box-title">netscope-tui (✓)</text>
+    <text x="440" y="1423" text-anchor="middle" class="mono">4-tab ratatui monitor</text>
+
+    <text x="800" y="1404" text-anchor="middle" class="box-title">netscope-desktop (planned)</text>
+    <text x="800" y="1423" text-anchor="middle" class="mono">Planned Tauri 2 + React UI</text>
+
+    <!-- Control & Ops Footer -->
+    <line x1="24" y1="1444" x2="1216" y2="1444" class="rule"/>
+    <line x1="24" y1="1448" x2="1216" y2="1448" class="rule"/>
+    <text x="48" y="1474" class="mono">Control &amp; Ops: ConfigLoader (strict TOML) + Rotating Logs + Startup Recovery
+        (live /proc reseed) +
+    </text>
+    <text x="172" y="1496" class="mono">signalfd (SIGINT/SIGTERM) + eventfd (unhealthy escalation)</text>
+    <line x1="692" y1="1492" x2="736" y2="1492" class="wire" marker-end="url(#arrow)"/>
+    <text x="744" y="1496" class="mono">Ordered drain &amp; stop</text>
+</svg>

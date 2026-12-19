@@ -112,7 +112,7 @@ namespace netscope::ipc
 			if (!m_overflowFlag.exchange(true, std::memory_order_acq_rel))
 			{
 				m_queueOverflows.fetch_add(1, std::memory_order_relaxed);
-				LOG_WARN("IPC event queue overflow started at seq={}", event.seq);
+				LOG_WARN("[ipc] Event queue overflow started seq={} capacity={}", event.seq, m_eventQueue.Capacity());
 			}
 		}
 
@@ -123,12 +123,12 @@ namespace netscope::ipc
 	{
 		if (!SetupListenSocket())
 		{
-			LOG_ERROR("IPC: Failed to setup listen socket");
+			LOG_ERROR("[ipc] Failed to setup listen socket socket_path='{}'", m_socketPath);
 			return;
 		}
 
 		StartRpcWorker();
-		LOG_INFO("IPC server listening on {}", m_socketPath);
+		LOG_INFO("[ipc] IPC server listening socket_path='{}'", m_socketPath);
 
 		constexpr int MAX_EVENTS = 64;
 		struct epoll_event events[MAX_EVENTS];
@@ -143,7 +143,7 @@ namespace netscope::ipc
 			if (nfds < 0)
 			{
 				if (errno == EINTR) continue;
-				LOG_ERROR("IPC: epoll_wait error: {}", strerror(errno));
+				LOG_ERROR("[ipc] epoll_wait failed error='{}'", std::strerror(errno));
 				break;
 			}
 
@@ -218,7 +218,8 @@ namespace netscope::ipc
 		}
 
 		CleanUp();
-		LOG_INFO("IPC server stopped");
+		LOG_INFO("[ipc] IPC server stopped processed_seq={} total_events={}",
+			m_processedSeq, m_totalEventsProcessed.load(std::memory_order_relaxed));
 	}
 
 	void IpcStreamServer::Stop()
@@ -268,7 +269,7 @@ namespace netscope::ipc
 	{
 		if (m_socketPath.empty() || m_socketPath.size() >= sizeof(sockaddr_un::sun_path))
 		{
-			LOG_ERROR("IPC: Invalid socket path length: {}", m_socketPath);
+			LOG_ERROR("[ipc] Invalid socket path length socket_path='{}' length={}", m_socketPath, m_socketPath.size());
 			return false;
 		}
 
@@ -278,7 +279,7 @@ namespace netscope::ipc
 		{
 			if (!std::filesystem::create_directories(parentDir, ec))
 			{
-				LOG_ERROR("IPC: Failed to create directory '{}': {}", parentDir.string(), ec.message());
+				LOG_ERROR("[ipc] Failed to create socket directory path='{}' error='{}'", parentDir.string(), ec.message());
 				return false;
 			}
 			::chmod(parentDir.c_str(), 0755);
@@ -286,7 +287,7 @@ namespace netscope::ipc
 
 		if (pipe(m_shutdownPipe) == -1)			// Create self-pipe for shutdown signaling
 		{
-			LOG_ERROR("IPC: pipe() failed: {}", strerror(errno));
+			LOG_ERROR("[ipc] Failed to create shutdown pipe error='{}'", std::strerror(errno));
 			return false;
 		}
 		fcntl(m_shutdownPipe[0], F_SETFL, O_NONBLOCK);
@@ -296,7 +297,7 @@ namespace netscope::ipc
 		m_listenFd = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
 		if (m_listenFd == -1)
 		{
-			LOG_ERROR("IPC: socket() failed: {}", strerror(errno));
+			LOG_ERROR("[ipc] Failed to create listening socket error='{}'", std::strerror(errno));
 			CleanUp();
 			return false;
 		}
@@ -309,7 +310,7 @@ namespace netscope::ipc
 		std::strncpy(addr.sun_path, m_socketPath.c_str(), sizeof(addr.sun_path) - 1);
 		if (bind(m_listenFd, reinterpret_cast<struct sockaddr*>(&addr), sizeof(addr)) == -1)
 		{
-			LOG_ERROR("IPC: bind({}) failed: {}", m_socketPath, strerror(errno));
+			LOG_ERROR("[ipc] Failed to bind socket socket_path='{}' error='{}'", m_socketPath, std::strerror(errno));
 			CleanUp();
 			return false;
 		}
@@ -325,7 +326,8 @@ namespace netscope::ipc
 			{
 				if (::chown(m_socketPath.c_str(), -1, result->gr_gid) == -1)
 				{
-					LOG_WARN("IPC: Failed to chown {} to group netscope: {}", m_socketPath, strerror(errno));
+					LOG_WARN("[ipc] Failed to chown socket to group netscope socket_path='{}' error='{}'",
+						m_socketPath, std::strerror(errno));
 				}
 			}
 #ifndef NDEBUG
@@ -338,7 +340,8 @@ namespace netscope::ipc
 				{
 					if (::chown(m_socketPath.c_str(), -1, static_cast<gid_t>(gidVal)) == -1)
 					{
-						LOG_WARN("IPC: Failed to chown {} to SUDO_GID {}: {}", m_socketPath, gidVal, strerror(errno));
+						LOG_WARN("[ipc] Failed to chown socket to SUDO_GID socket_path='{}' gid={} error='{}'",
+							m_socketPath, gidVal, std::strerror(errno));
 					}
 				}
 			}
@@ -347,7 +350,7 @@ namespace netscope::ipc
 
 		if (listen(m_listenFd, 16) == -1)
 		{
-			LOG_ERROR("IPC: listen() failed: {}", strerror(errno));
+			LOG_ERROR("[ipc] Failed to listen on socket socket_path='{}' error='{}'", m_socketPath, std::strerror(errno));
 			CleanUp();
 			return false;
 		}
@@ -356,7 +359,7 @@ namespace netscope::ipc
 		m_epollFd = epoll_create1(EPOLL_CLOEXEC);
 		if (m_epollFd == -1)
 		{
-			LOG_ERROR("IPC: epoll_create1() failed: {}", strerror(errno));
+			LOG_ERROR("[ipc] Failed to create epoll instance error='{}'", std::strerror(errno));
 			CleanUp();
 			return false;
 		}
@@ -367,7 +370,7 @@ namespace netscope::ipc
 		ev.data.fd = m_listenFd;
 		if (epoll_ctl(m_epollFd, EPOLL_CTL_ADD, m_listenFd, &ev) == -1)
 		{
-			LOG_ERROR("IPC: epoll_ctl(listen) failed: {}", strerror(errno));
+			LOG_ERROR("[ipc] Failed to add listen fd to epoll fd={} error='{}'", m_listenFd, std::strerror(errno));
 			CleanUp();
 			return false;
 		}
@@ -377,7 +380,7 @@ namespace netscope::ipc
 		ev.data.fd = m_shutdownPipe[0];
 		if (epoll_ctl(m_epollFd, EPOLL_CTL_ADD, m_shutdownPipe[0], &ev) == -1)
 		{
-			LOG_ERROR("IPC: epoll_ctl(pipe) failed: {}", strerror(errno));
+			LOG_ERROR("[ipc] Failed to add shutdown pipe to epoll fd={} error='{}'", m_shutdownPipe[0], std::strerror(errno));
 			CleanUp();
 			return false;
 		}
@@ -385,7 +388,7 @@ namespace netscope::ipc
 		m_wakeupFd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
 		if (m_wakeupFd == -1)
 		{
-			LOG_ERROR("IPC: eventfd() failed: {}", strerror(errno));
+			LOG_ERROR("[ipc] Failed to create wakeup eventfd error='{}'", std::strerror(errno));
 			CleanUp();
 			return false;
 		}
@@ -394,7 +397,7 @@ namespace netscope::ipc
 		ev.data.fd = m_wakeupFd;
 		if (epoll_ctl(m_epollFd, EPOLL_CTL_ADD, m_wakeupFd, &ev) == -1)
 		{
-			LOG_ERROR("IPC: epoll_ctl(wakeup) failed: {}", strerror(errno));
+			LOG_ERROR("[ipc] Failed to add wakeup fd to epoll fd={} error='{}'", m_wakeupFd, std::strerror(errno));
 			CleanUp();
 			return false;
 		}
@@ -470,13 +473,13 @@ namespace netscope::ipc
 			{
 				if (errno == EAGAIN || errno == EWOULDBLOCK)
 					break;  // No more pending connections
-				LOG_WARN("IPC: accept4() failed: {}", strerror(errno));
+				LOG_WARN("[ipc] accept4 failed error='{}'", std::strerror(errno));
 				break;
 			}
 
 			if (m_clients.size() >= MAX_CLIENTS)
 			{
-				LOG_WARN("IPC: Rejecting connection fd={} (max clients {} reached)", clientFd, MAX_CLIENTS);
+				LOG_WARN("[ipc] Rejecting client connection; max clients reached fd={} max_clients={}", clientFd, MAX_CLIENTS);
 				close(clientFd);
 				continue;
 			}
@@ -484,7 +487,7 @@ namespace netscope::ipc
 			auto peer = m_peerCredFn(clientFd);
 			if (!peer.has_value())
 			{
-				LOG_WARN("IPC: Rejecting connection fd={} (SO_PEERCRED failed: {})", clientFd, strerror(errno));
+				LOG_WARN("[ipc] Rejecting client connection; SO_PEERCRED failed fd={} error='{}'", clientFd, std::strerror(errno));
 				close(clientFd);
 				continue;
 			}
@@ -502,7 +505,7 @@ namespace netscope::ipc
 				}
 				if (uidConnections >= MAX_CLIENTS_PER_UID)
 				{
-					LOG_WARN("IPC: Rejecting connection fd={} uid={} (per-UID cap {} reached)",
+					LOG_WARN("[ipc] Rejecting client connection; per-UID cap reached fd={} uid={} max_per_uid={}",
 						clientFd, peer->uid, MAX_CLIENTS_PER_UID);
 					close(clientFd);
 					continue;
@@ -515,7 +518,7 @@ namespace netscope::ipc
 			ev.data.fd = clientFd;
 			if (epoll_ctl(m_epollFd, EPOLL_CTL_ADD, clientFd, &ev) == -1)
 			{
-				LOG_WARN("IPC: epoll_ctl(client) failed: {}", strerror(errno));
+				LOG_WARN("[ipc] Failed to add client fd to epoll fd={} error='{}'", clientFd, std::strerror(errno));
 				close(clientFd);
 				continue;
 			}
@@ -526,8 +529,12 @@ namespace netscope::ipc
 			client.uid = peer->uid;
 			client.isAdmin = peer->isAdmin;
 			client.state = ClientConnection::State::AWAITING_HELLO;
+			const uint64_t connId = client.connectionId;
 			m_clients.emplace(clientFd, std::move(client));
 			m_clientCount.store(static_cast<uint32_t>(m_clients.size()), std::memory_order_release);
+
+			LOG_INFO("[ipc] Client connected fd={} conn_id={} peer_pid={} uid={} admin={}",
+				clientFd, connId, peer->pid, peer->uid, peer->isAdmin);
 
 			const uint32_t activeFlows = peer->isAdmin
 				? m_activeFlowCount.load(std::memory_order_acquire)
@@ -546,9 +553,6 @@ namespace netscope::ipc
 				peer->uid);
 
 			WriteToClient(clientFd, hello);
-
-			LOG_INFO("IPC: Client connected fd={} peer_pid={} uid={} admin={}",
-				clientFd, peer->pid, peer->uid, peer->isAdmin);
 		}
 	}
 
@@ -562,8 +566,14 @@ namespace netscope::ipc
 		if (countSlowDisconnect)
 		{
 			m_slowClientDisconnects.fetch_add(1, std::memory_order_relaxed);
+			LOG_WARN("[ipc] Disconnecting slow client fd={} conn_id={} uid={} reason='{}'",
+				fd, it->second.connectionId, it->second.uid, reason);
 		}
-		LOG_INFO("IPC: Disconnecting client fd={} uid={} reason={}", fd, it->second.uid, reason);
+		else
+		{
+			LOG_INFO("[ipc] Client disconnected fd={} conn_id={} uid={} reason='{}'",
+				fd, it->second.connectionId, it->second.uid, reason);
+		}
 
 		epoll_ctl(m_epollFd, EPOLL_CTL_DEL, fd, nullptr);
 		close(fd);
@@ -701,6 +711,7 @@ namespace netscope::ipc
 				else if (frameType == FrameType::SNAPSHOT_REQ)
 				{
 					const uint64_t reqId = TryExtractRequestId(bodyCopy.data(), payloadBodyLen).value_or(0);
+					LOG_WARN("[ipc] Rejected SNAPSHOT_REQ in LIVE state fd={} uid={} req_id={}", fd, client.uid, reqId);
 					auto err = IpcMapper::BuildRpcError(
 						reqId,
 						RpcErrorCode::INVALID_STATE,
@@ -710,7 +721,7 @@ namespace netscope::ipc
 				else
 				{
 					// Ignore unknown frames gracefully for forward compatibility.
-					LOG_WARN("IPC: Unexpected frame type=0x{:02x} from fd={}", frameType, fd);
+					LOG_WARN("[ipc] Unexpected frame received in LIVE state fd={} frame_type=0x{:02x}", fd, frameType);
 				}
 			}
 		}
@@ -750,6 +761,8 @@ namespace netscope::ipc
 
 		if (hello->protocolVersion != PROTOCOL_VERSION)
 		{
+			LOG_WARN("[ipc] Client protocol version mismatch fd={} uid={} client_proto={} server_proto={}",
+				fd, client.uid, hello->protocolVersion, PROTOCOL_VERSION);
 			auto errFrame = IpcMapper::BuildErrVersion(PROTOCOL_VERSION, IPC_SCHEMA_VERSION);
 			WriteToClient(fd, errFrame);
 			DisconnectClient(fd, "protocol version mismatch");
@@ -778,7 +791,7 @@ namespace netscope::ipc
 		}
 
 		const uint64_t validationSeq = (fromSeq > latestSeq) ? latestSeq : m_processedSeq;
-		LOG_INFO("IPC: CLIENT_HELLO from fd={} uid={} from_seq={} processed_seq={} current_seq={}",
+		LOG_INFO("[ipc] CLIENT_HELLO received fd={} uid={} from_seq={} processed_seq={} current_seq={}",
 			fd, it->second.uid, fromSeq, m_processedSeq, latestSeq);
 
 		auto result = m_replayBuffer.ValidateAndReplay(fromSeq, validationSeq);
@@ -828,7 +841,7 @@ namespace netscope::ipc
 				it->second.lastSentSeq = replayEndSeq;
 				it->second.replayEndSeq = replayEndSeq;
 				it->second.state = ClientConnection::State::LIVE;
-				LOG_INFO("IPC: Client fd={} uid={} -> LIVE (replayed {} of {} events up to seq={})",
+				LOG_INFO("[ipc] Client transitioned to LIVE fd={} uid={} replayed={} window={} replay_end_seq={}",
 					fd, it->second.uid, replayCount, result.frames.size(), replayEndSeq);
 				break;
 			}
@@ -847,12 +860,14 @@ namespace netscope::ipc
 				it->second.lastSentSeq = fromSeq;
 				it->second.replayEndSeq = fromSeq;
 				it->second.state = ClientConnection::State::LIVE;
-				LOG_INFO("IPC: Client fd={} uid={} -> LIVE (already caught up at seq={})",
+				LOG_INFO("[ipc] Client transitioned to LIVE fd={} uid={} replayed=0 from_seq={}",
 					fd, it->second.uid, fromSeq);
 				break;
 			}
 		case ReplayStatus::TOO_OLD:
 			{
+				LOG_WARN("[ipc] Client sequence too old for replay fd={} uid={} from_seq={} oldest_available_seq={}",
+					fd, it->second.uid, fromSeq, result.oldestAvailableSeq);
 				auto errFrame = IpcMapper::BuildErrSeqTooOld(result.oldestAvailableSeq);
 				WriteToClient(fd, errFrame);
 				DisconnectClient(fd, "sequence too old for replay");
@@ -860,6 +875,8 @@ namespace netscope::ipc
 			}
 		case ReplayStatus::INVALID_SEQ:
 			{
+				LOG_WARN("[ipc] Client sequence ahead of server fd={} uid={} from_seq={} validation_seq={}",
+					fd, it->second.uid, fromSeq, validationSeq);
 				auto errFrame = IpcMapper::BuildErrSeqTooOld(0);
 				WriteToClient(fd, errFrame);
 				DisconnectClient(fd, "invalid sequence (ahead of server)");
@@ -872,12 +889,16 @@ namespace netscope::ipc
 	{
 		if (m_queryProvider == nullptr)
 		{
+			LOG_WARN("[ipc] RPC rejected; query provider unavailable fd={} uid={} req_id={}",
+				client.fd, client.uid, requestId);
 			WriteToClient(client.fd, IpcMapper::BuildRpcError(
 				requestId, RpcErrorCode::UNAVAILABLE, "Query provider unavailable"));
 			return false;
 		}
 		if (client.rpcInFlight || !client.pendingRpcFrames.empty())
 		{
+			LOG_WARN("[ipc] RPC rejected; request already in flight fd={} uid={} req_id={}",
+				client.fd, client.uid, requestId);
 			WriteToClient(client.fd, IpcMapper::BuildRpcError(
 				requestId, RpcErrorCode::BUSY, "Another RPC response is already in flight"));
 			return false;
@@ -892,6 +913,8 @@ namespace netscope::ipc
 		}
 		if (client.rpcWindowCount >= MAX_RPC_PER_SECOND)
 		{
+			LOG_WARN("[ipc] RPC rejected; rate limit exceeded fd={} uid={} req_id={} limit_per_sec={}",
+				client.fd, client.uid, requestId, MAX_RPC_PER_SECOND);
 			WriteToClient(client.fd, IpcMapper::BuildRpcError(
 				requestId, RpcErrorCode::RATE_LIMITED, "RPC rate limit exceeded"));
 			return false;
@@ -911,6 +934,8 @@ namespace netscope::ipc
 		if (!parsed.has_value())
 		{
 			const uint64_t reqId = TryExtractRequestId(payload, len).value_or(0);
+			LOG_WARN("[ipc] Malformed RPC request type=SNAPSHOT fd={} uid={} req_id={}",
+				fd, it->second.uid, reqId);
 			WriteToClient(fd, IpcMapper::BuildRpcError(
 				reqId, RpcErrorCode::INVALID_REQUEST, "Malformed SNAPSHOT_REQ or non-zero flags"));
 			return;
@@ -943,6 +968,8 @@ namespace netscope::ipc
 		if (!parsed.has_value())
 		{
 			const uint64_t reqId = TryExtractRequestId(payload, len).value_or(0);
+			LOG_WARN("[ipc] Malformed RPC request type=HISTORY fd={} uid={} req_id={}",
+				fd, it->second.uid, reqId);
 			WriteToClient(fd, IpcMapper::BuildRpcError(
 				reqId, RpcErrorCode::INVALID_REQUEST, "Malformed HISTORY_REQ"));
 			return;
@@ -971,6 +998,8 @@ namespace netscope::ipc
 			std::lock_guard lock(m_rpcJobMutex);
 			if (m_rpcJobQueue.size() >= MAX_RPC_QUEUE_DEPTH)
 			{
+				LOG_WARN("[ipc] RPC rejected; server RPC queue full fd={} uid={} req_id={} capacity={}",
+					job.fd, job.uid, job.requestId, MAX_RPC_QUEUE_DEPTH);
 				WriteToClient(job.fd, IpcMapper::BuildRpcError(
 					job.requestId, RpcErrorCode::BUSY, "Server RPC queue is full"));
 				return;
@@ -1048,6 +1077,9 @@ namespace netscope::ipc
 
 			if (m_queryProvider == nullptr)
 			{
+				LOG_ERROR("[ipc] RPC query failed type={} conn_id={} uid={} req_id={} error='Query provider unavailable'",
+					job.type == RpcJob::Type::SNAPSHOT ? "SNAPSHOT" : "HISTORY",
+					job.connectionId, job.uid, job.requestId);
 				completion.frames.push_back(IpcMapper::BuildRpcError(
 					job.requestId, RpcErrorCode::UNAVAILABLE, "Query provider unavailable"));
 			}
@@ -1058,9 +1090,13 @@ namespace netscope::ipc
 				{
 					completion.frames = IpcMapper::BuildSnapshotChunks(
 						job.requestId, res.Value(), job.isAdmin, job.uid);
+					LOG_DEBUG("[ipc] RPC query completed type=SNAPSHOT conn_id={} uid={} req_id={} chunks={}",
+						job.connectionId, job.uid, job.requestId, completion.frames.size());
 				}
 				else
 				{
+					LOG_ERROR("[ipc] RPC query failed type=SNAPSHOT conn_id={} uid={} req_id={} error='{}'",
+						job.connectionId, job.uid, job.requestId, res.Error().message);
 					completion.frames.push_back(IpcMapper::BuildRpcError(
 						job.requestId,
 						MapQueryErrorCode(res.Error().code),
@@ -1074,9 +1110,13 @@ namespace netscope::ipc
 				{
 					completion.frames = IpcMapper::BuildHistoryChunks(
 						job.requestId, res.Value(), job.isAdmin);
+					LOG_DEBUG("[ipc] RPC query completed type=HISTORY conn_id={} uid={} req_id={} chunks={}",
+						job.connectionId, job.uid, job.requestId, completion.frames.size());
 				}
 				else
 				{
+					LOG_ERROR("[ipc] RPC query failed type=HISTORY conn_id={} uid={} req_id={} error='{}'",
+						job.connectionId, job.uid, job.requestId, res.Error().message);
 					completion.frames.push_back(IpcMapper::BuildRpcError(
 						job.requestId,
 						MapQueryErrorCode(res.Error().code),
@@ -1140,7 +1180,7 @@ namespace netscope::ipc
 		bool overflow = m_overflowFlag.exchange(false, std::memory_order_acq_rel);
 		if (overflow)
 		{
-			LOG_WARN("IPC: Queue overflow detected — disconnecting all clients");
+			LOG_WARN("[ipc] Event queue overflow detected; disconnecting all clients current_seq={}", CurrentSeq());
 			DisconnectAllClients(ResyncReason::QUEUE_OVERFLOW);
 
 			const uint64_t overflowHighSeq = CurrentSeq();
@@ -1158,6 +1198,8 @@ namespace netscope::ipc
 			m_processedSeq = std::max(m_processedSeq, overflowHighSeq);
 			m_replayBuffer.Clear();
 			RebuildFlowStateFromSnapshot();
+			LOG_INFO("[ipc] Rebuilt IPC flow state after overflow drained={} processed_seq={} active_flows={}",
+				drained, m_processedSeq, m_flowStates.size());
 			return;
 		}
 

@@ -56,7 +56,10 @@ namespace netscope::processing
 					unknownProc.pid = context.input.pid;
 					unknownProc.name = "Unknown";
 
-					FlowCreatedEvent evt{ context.flow->GetSnapshot(), unknownProc };
+					auto snap = context.flow->GetSnapshot();
+					LOG_DEBUG("[processing] Flow created with unresolved process identity flow_id={} pid={}",
+						snap.flow_id, context.input.pid);
+					FlowCreatedEvent evt{ std::move(snap), unknownProc };
 					PublishOrdered(std::move(evt));
 				}
 				break;
@@ -126,6 +129,7 @@ namespace netscope::processing
 	void NetworkCoordinator::SubscribeOrdered(core::IOrderedEventSubscriber& subscriber)
 	{
 		m_orderedSubscribers.push_back(&subscriber);
+		LOG_DEBUG("[processing] Registered ordered event subscriber total={}", m_orderedSubscribers.size());
 	}
 
 	void NetworkCoordinator::PublishOrdered(DomainEvent event)

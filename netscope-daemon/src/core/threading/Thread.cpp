@@ -1,4 +1,3 @@
-
 #include "Thread.h"
 #include <stdexcept>
 #include <logger/Logger.h>
@@ -17,7 +16,7 @@ namespace netscope
 	{
 		if (m_thread.joinable())
 		{
-			LOG_WARN("Thread [{}] destroyed while still running", m_name);
+			LOG_WARN("[core] Thread destroyed while still running name='{}'", m_name);
 			Join();
 		}
 	}
@@ -26,14 +25,14 @@ namespace netscope
 	{
 		if (m_isRunning)
 		{
-			LOG_WARN("Thread [{}] already running", m_name);
+			LOG_WARN("[core] Thread start rejected; already running name='{}'", m_name);
 			throw std::runtime_error("Thread already running.");
 		}
 
 		m_isRunning = true;
 		m_stopRequested = false;
 
-		LOG_INFO("Thread [{}] Started", m_name);
+		LOG_INFO("[core] Thread started name='{}'", m_name);
 
 		m_thread = std::thread(
 			[this, function]() {
@@ -44,10 +43,10 @@ namespace netscope
 				}
 				catch (const std::exception& e)
 				{
-					LOG_ERROR("Thread {}: {}", m_name, e.what());
+					LOG_ERROR("[core] Thread threw unhandled exception name='{}' error='{}'", m_name, e.what());
 				}
 				m_isRunning.store(false, std::memory_order_release);
-				LOG_INFO("Thread [{}] Stopped", m_name);
+				LOG_INFO("[core] Thread stopped name='{}'", m_name);
 			}
 		);
 	}

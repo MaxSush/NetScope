@@ -5,6 +5,7 @@ use ratatui::style::{Color, Style};
 use ratatui::widgets::{Block, Borders, Sparkline};
 
 use crate::app::App;
+use crate::ui::theme;
 
 pub fn render(frame: &mut Frame<'_>, area: Rect, app: &App) {
     let state = app.display_state();
@@ -24,7 +25,8 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, app: &App) {
         .block(
             Block::default()
                 .borders(Borders::ALL)
-                .border_style(Style::default().fg(Color::DarkGray))
+                .border_style(theme::border_style(false))
+                .title_style(theme::title_style(false))
                 .title(format!(
                     " Upload {} (peak {}) ",
                     format_rate(total_rates.upload_bps),
@@ -38,7 +40,8 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, app: &App) {
         .block(
             Block::default()
                 .borders(Borders::ALL)
-                .border_style(Style::default().fg(Color::DarkGray))
+                .border_style(theme::border_style(false))
+                .title_style(theme::title_style(false))
                 .title(format!(
                     " Download {} (peak {}) ",
                     format_rate(total_rates.download_bps),

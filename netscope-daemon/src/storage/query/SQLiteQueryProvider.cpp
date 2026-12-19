@@ -1,6 +1,7 @@
 #include "SQLiteQueryProvider.h"
 
 #include <database/Statement.h>
+#include <logger/Logger.h>
 #include <schema/SchemaManager.h>
 
 #include <algorithm>
@@ -361,13 +362,22 @@ namespace netscope::storage
 	DatabaseResult SQLiteQueryProvider::Open(const std::string& dbPath)
 	{
 		std::lock_guard lock(m_mutex);
-		return m_db.OpenReadOnly(dbPath);
+		auto res = m_db.OpenReadOnly(dbPath);
+		if (res)
+		{
+			LOG_INFO("[storage] Opened read-only query provider path='{}'", dbPath);
+		}
+		return res;
 	}
 
 	void SQLiteQueryProvider::Close()
 	{
 		std::lock_guard lock(m_mutex);
-		m_db.Close();
+		if (m_db.IsOpen())
+		{
+			m_db.Close();
+			LOG_DEBUG("[storage] Closed read-only query provider");
+		}
 	}
 
 	bool SQLiteQueryProvider::IsOpen() const
@@ -675,6 +685,8 @@ namespace netscope::storage
 			return MakeError(query::TelemetryQueryErrorCode::QUERY_FAILED, res.message);
 		}
 
+		LOG_DEBUG("[storage] Completed snapshot query uid_filtered={} processes={} active_flows={}",
+			uidFilter.has_value(), snap.processes.size(), snap.activeFlows.size());
 		return snap;
 	}
 
@@ -890,6 +902,13 @@ namespace netscope::storage
 			return MakeError(query::TelemetryQueryErrorCode::QUERY_FAILED, res.message);
 		}
 
+		LOG_DEBUG("[storage] Completed history query uid_filtered={} closed_flows={} proc_hourly={} proc_daily={} iface_hourly={} iface_daily={}",
+			uidFilter.has_value(),
+			out.closedFlows.size(),
+			out.processHourly.size(),
+			out.processDaily.size(),
+			out.interfaceHourly.size(),
+			out.interfaceDaily.size());
 		return out;
 	}
 }

@@ -1,7 +1,8 @@
 # NetScope Local Development Configuration
-# Run from anywhere:
-#   sudo /home/maxsush/vmlinux-generation.sh
-#   sudo /home/maxsush/.vs/netscope-daemon/out/build/linux-debug/app/netscope/netscoped --config /home/maxsush/.vs/netscope-daemon/out/build/linux-debug/app/netscope/netscope.dev.toml
+# Without --config, netscoped uses netscope-config.toml; pass --config for local dev paths.
+#
+# Run from build output directory (netscope-config.dev.toml is staged alongside netscoped):
+#   sudo ./netscoped --config netscope-config.dev.toml
 
 [general]
 database_path = "netscope.db"

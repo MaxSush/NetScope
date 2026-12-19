@@ -1,8 +1,6 @@
 #include "PacketDispatcher.h"
-#include "PacketDispatcher.h"
 
 #include "INetworkEventProcessor.h"
-#include <iostream>
 #include <logger/Logger.h>
 
 namespace netscope::processing
@@ -19,6 +17,7 @@ namespace netscope::processing
 		auto event = m_queue.Pop();
 		if (!event.has_value())
 		{
+			LOG_INFO("[processing] Packet dispatcher stopped after queue drain");
 			return false; // Queue drained and shut down cleanly
 		}
 
@@ -29,11 +28,11 @@ namespace netscope::processing
 		}
 		catch (const std::exception& e)
 		{
-			LOG_CRITICAL("PacketDispatcher::Run Unrecoverable pipeline failure: {}", e.what());
+			LOG_CRITICAL("[processing] Unrecoverable pipeline failure in packet dispatcher error='{}'", e.what());
 		}
 		catch (...)
 		{
-			LOG_CRITICAL("PacketDispatcher::Run Unknown unrecoverable pipeline failure");
+			LOG_CRITICAL("[processing] Unknown unrecoverable pipeline failure in packet dispatcher");
 		}
 
 		if (m_onUnhealthy)

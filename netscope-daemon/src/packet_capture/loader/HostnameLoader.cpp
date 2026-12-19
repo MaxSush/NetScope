@@ -50,39 +50,49 @@ namespace netscope
 
 	bool HostnameLoader::Load()
 	{
-		m_bpfObject = bpf_object__open_file(Config::Get().hostnameBpfObjectPath.c_str(), nullptr);
+		const std::string& bpfPath = Config::Get().hostnameBpfObjectPath;
+		m_bpfObject = bpf_object__open_file(bpfPath.c_str(), nullptr);
 		if (!m_bpfObject)
 		{
-			LOG_ERROR("Failed to open hostname_capture.bpf.o");
+			LOG_ERROR("[packet_capture] Failed to open hostname BPF object path='{}' error='{}'", bpfPath, std::strerror(errno));
 			return false;
 		}
 
-		if (bpf_object__load(m_bpfObject))
+		if (int err = bpf_object__load(m_bpfObject); err != 0)
 		{
-			LOG_ERROR("Failed to load hostname_capture BPF");
+			LOG_ERROR("[packet_capture] Failed to load hostname BPF object path='{}' error='{}'",
+				bpfPath, std::strerror(err < 0 ? -err : errno));
 			return false;
 		}
 
 		if (!AttachTc())
 		{
-			LOG_ERROR("Failed to attach TC programs");
+			LOG_ERROR("[packet_capture] Failed to attach hostname TC programs to any eligible interface");
 			return false;
 		}
 
 		bpf_map* map = bpf_object__find_map_by_name(m_bpfObject, "hostname_events");
 		if (!map)
 		{
-			LOG_ERROR("Failed to find hostname_events map");
+			LOG_ERROR("[packet_capture] Required BPF map not found map=hostname_events");
 			return false;
 		}
 
 		m_ringBuffer = ring_buffer__new(bpf_map__fd(map), HandleEvent, this, nullptr);
+		if (!m_ringBuffer)
+		{
+			LOG_ERROR("[packet_capture] Failed to create hostname BPF ring buffer map=hostname_events error='{}'", std::strerror(errno));
+			return false;
+		}
 
-		return m_ringBuffer != nullptr;
+		LOG_INFO("[packet_capture] Hostname capture loaded path='{}' attached_interfaces={}", bpfPath, m_attachments.size());
+		return true;
 	}
 
 	void HostnameLoader::Unload()
 	{
+		const size_t attachedCount = m_attachments.size();
+		const bool wasLoaded = (m_bpfObject != nullptr || m_ringBuffer != nullptr || attachedCount > 0);
 		DetachTc();
 
 		if (m_ringBuffer)
@@ -95,6 +105,11 @@ namespace netscope
 		{
 			bpf_object__close(m_bpfObject);
 			m_bpfObject = nullptr;
+		}
+
+		if (wasLoaded)
+		{
+			LOG_INFO("[packet_capture] Hostname capture unloaded detached_interfaces={}", attachedCount);
 		}
 	}
 
@@ -113,7 +128,7 @@ namespace netscope
 
 		if (!dns_prog || !sni_prog)
 		{
-			LOG_ERROR("TC programs not found in BPF object");
+			LOG_ERROR("[packet_capture] Required TC programs not found in hostname BPF object");
 			return false;
 		}
 
@@ -123,6 +138,7 @@ namespace netscope
 		struct ifaddrs* ifaddr;
 		if (getifaddrs(&ifaddr) == -1)
 		{
+			LOG_ERROR("[packet_capture] Failed to enumerate interfaces via getifaddrs error='{}'", std::strerror(errno));
 			return false;
 		}
 
@@ -159,7 +175,7 @@ namespace netscope
 
 			if (hookErr != 0 && hookErr != -EEXIST)
 			{
-				LOG_WARN("Failed to create TC hook on {}: {}", name, std::strerror(-hookErr));
+				LOG_WARN("[packet_capture] Failed to create TC hook iface={} ifindex={} error='{}'", name, ifindex, std::strerror(-hookErr));
 				attached.insert(ifindex);
 				continue;
 			}
@@ -189,12 +205,17 @@ namespace netscope
 					(egress_ok) ? sni_opts.handle : 0,
 					(egress_ok) ? sni_opts.priority : 0
 				});
-				LOG_INFO("TC attached to {} (dns={}, sni={})", name, ingress_ok, egress_ok);
+				LOG_INFO("[packet_capture] Attached TC hostname classifier iface={} ifindex={} dns={} sni={}",
+					name, ifindex, ingress_ok, egress_ok);
 			}
-			else if (hookCreated)
+			else
 			{
-				hook.attach_point = static_cast<bpf_tc_attach_point>(BPF_TC_INGRESS | BPF_TC_EGRESS);
-				bpf_tc_hook_destroy(&hook);
+				LOG_WARN("[packet_capture] Failed to attach TC hostname classifiers iface={} ifindex={}", name, ifindex);
+				if (hookCreated)
+				{
+					hook.attach_point = static_cast<bpf_tc_attach_point>(BPF_TC_INGRESS | BPF_TC_EGRESS);
+					bpf_tc_hook_destroy(&hook);
+				}
 			}
 
 			attached.insert(ifindex);

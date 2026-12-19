@@ -339,7 +339,10 @@ mod tests {
         assert_eq!(uid_snap.active_flows[0].uid, Some(1000));
         assert_eq!(uid_snap.active_flows[0].key.protocol, Protocol::Tcp);
         assert_eq!(uid_snap.active_flows[0].state, FlowState::Active);
-        assert_eq!(uid_snap.active_flows[0].close_reason, CloseReason::NotClosed);
+        assert_eq!(
+            uid_snap.active_flows[0].close_reason,
+            CloseReason::NotClosed
+        );
     }
 
     #[test]

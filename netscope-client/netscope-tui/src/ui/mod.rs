@@ -10,8 +10,7 @@ pub mod theme;
 use netscope_core::model::ConnectionHealth;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::{Color, Style};
-use ratatui::text::Line;
+use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph, Tabs};
 
 use crate::app::{ActiveTab, App};
@@ -62,7 +61,7 @@ pub fn render(frame: &mut Frame<'_>, app: &mut App) {
         idx += 1;
     }
 
-    let footer = Paragraph::new(footer_text(app)).style(Style::default().fg(Color::DarkGray));
+    let footer = Paragraph::new(styled_footer_line(footer_text(app))).style(theme::footer_style());
     frame.render_widget(footer, chunks[idx]);
 
     modals::render(frame, app);
@@ -89,13 +88,13 @@ fn render_tab_bar(frame: &mut Frame<'_>, area: Rect, app: &App) {
 
     let tabs = Tabs::new(titles)
         .select(app.active_tab.index())
-        .style(Style::default().fg(Color::Gray))
+        .style(theme::inactive_tab_style())
         .highlight_style(theme::active_tab_style())
         .divider(" │ ")
         .block(
             Block::default()
                 .borders(Borders::BOTTOM)
-                .border_style(Style::default().fg(Color::DarkGray)),
+                .border_style(theme::border_style(false)),
         );
 
     frame.render_widget(tabs, area);
@@ -149,5 +148,170 @@ fn footer_text(app: &App) -> &'static str {
         ActiveTab::History => {
             " [1-4] Tabs  [Tab/←→] Section  [↑↓/jk] Move  [Enter/d] Detail  [r] Refresh DB  [/] Filter  [?] Help  [q] Quit"
         }
+    }
+}
+
+fn styled_footer_line(text: &str) -> Line<'static> {
+    let base_style = theme::footer_style();
+    let key_style = theme::footer_key_style();
+    let mut spans = Vec::new();
+    let mut rest = text;
+
+    while let Some(open) = rest.find('[') {
+        if open > 0 {
+            spans.push(Span::styled(rest[..open].to_owned(), base_style));
+        }
+        if let Some(close) = rest[open..].find(']') {
+            let end = open + close + 1;
+            spans.push(Span::styled(rest[open..end].to_owned(), key_style));
+            rest = &rest[end..];
+        } else {
+            spans.push(Span::styled(rest[open..].to_owned(), base_style));
+            rest = "";
+            break;
+        }
+    }
+    if !rest.is_empty() {
+        spans.push(Span::styled(rest.to_owned(), base_style));
+    }
+
+    Line::from(spans)
+}
+
+#[cfg(test)]
+mod tests {
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+    use ratatui::buffer::Buffer;
+    use ratatui::style::{Color, Modifier};
+
+    use super::*;
+
+    fn find_text_x(buf: &Buffer, y: u16, needle: &str) -> u16 {
+        let needle_chars: Vec<String> = needle.chars().map(|ch| ch.to_string()).collect();
+        let width = buf.area.width;
+        for start_x in 0..=width.saturating_sub(needle_chars.len() as u16) {
+            let matches = needle_chars
+                .iter()
+                .enumerate()
+                .all(|(offset, sym)| buf[(start_x + offset as u16, y)].symbol() == sym);
+            if matches {
+                return start_x;
+            }
+        }
+        panic!("'{needle}' not found on row {y}");
+    }
+
+    fn find_text_pos(buf: &Buffer, needle: &str) -> (u16, u16) {
+        let needle_chars: Vec<String> = needle.chars().map(|ch| ch.to_string()).collect();
+        let width = buf.area.width;
+        for y in 0..buf.area.height {
+            for start_x in 0..=width.saturating_sub(needle_chars.len() as u16) {
+                let matches = needle_chars
+                    .iter()
+                    .enumerate()
+                    .all(|(offset, sym)| buf[(start_x + offset as u16, y)].symbol() == sym);
+                if matches {
+                    return (start_x, y);
+                }
+            }
+        }
+        panic!("'{needle}' not found in buffer");
+    }
+
+    #[test]
+    fn tab_bar_and_footer_use_theme_adaptive_colors() {
+        let mut app = App::new();
+        app.active_tab = ActiveTab::History;
+
+        let width = 140;
+        let height = 24;
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal.draw(|frame| render(frame, &mut app)).unwrap();
+
+        let buf = terminal.backend().buffer();
+
+        // Top tab bar sits on y = 4 below the 4-row status header.
+        let tab_y = 4;
+        let live_x = find_text_x(buf, tab_y, "[1] Live Monitor");
+        assert_eq!(buf[(live_x, tab_y)].fg, Color::Reset);
+        assert_eq!(buf[(live_x, tab_y)].bg, Color::Reset);
+
+        let flows_x = find_text_x(buf, tab_y, "[2] Flows");
+        assert_eq!(buf[(flows_x, tab_y)].fg, Color::Reset);
+
+        let history_x = find_text_x(buf, tab_y, "[4] History");
+        assert_eq!(buf[(history_x, tab_y)].fg, Color::Black);
+        assert_eq!(buf[(history_x, tab_y)].bg, Color::Cyan);
+        assert!(buf[(history_x, tab_y)].modifier.contains(Modifier::BOLD));
+
+        // History sub-tab bar title and inactive sections also adapt to terminal foreground.
+        let history_title_x = find_text_x(buf, 6, "History View");
+        assert_eq!(buf[(history_title_x, 6)].fg, Color::Reset);
+
+        let proc_hourly_x = find_text_x(buf, 7, "Proc Hourly");
+        assert_eq!(buf[(proc_hourly_x, 7)].fg, Color::Reset);
+
+        // Footer sits on the bottom row with bold Reset keys and Reset labels.
+        let footer_y = height - 1;
+        let key_x = find_text_x(buf, footer_y, "[1-4]");
+        assert_eq!(buf[(key_x, footer_y)].fg, Color::Reset);
+        assert!(buf[(key_x, footer_y)].modifier.contains(Modifier::BOLD));
+
+        let label_x = find_text_x(buf, footer_y, "Refresh DB");
+        assert_eq!(buf[(label_x, footer_y)].fg, Color::Reset);
+        assert!(!buf[(label_x, footer_y)].modifier.contains(Modifier::BOLD));
+    }
+
+    #[test]
+    fn live_panels_use_theme_adaptive_unfocused_borders_and_titles() {
+        let mut app = App::new();
+        let width = 140;
+        let height = 24;
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal.draw(|frame| render(frame, &mut app)).unwrap();
+
+        let buf = terminal.backend().buffer();
+
+        // Status header unfocused border uses Color::Reset.
+        assert_eq!(buf[(0, 0)].fg, Color::Reset);
+
+        // Sparkline boxes and titles sit on y = 6 below the 4-row header + 2-row tab bar.
+        let up_x = find_text_x(buf, 6, "Upload");
+        let down_x = find_text_x(buf, 6, "Download");
+        assert_eq!(buf[(0, 6)].fg, Color::Reset);
+        assert_eq!(buf[(up_x, 6)].fg, Color::Reset);
+        assert_eq!(buf[(down_x, 6)].fg, Color::Reset);
+
+        // Processes pane is focused by default (Cyan border + bold Cyan title),
+        // while Flows pane is unfocused (Reset border + Reset title).
+        let (proc_title_x, proc_y) = find_text_pos(buf, "Processes (");
+        assert!(proc_y >= 10);
+        assert_eq!(buf[(0, proc_y)].fg, Color::Cyan);
+        assert_eq!(buf[(proc_title_x, proc_y)].fg, Color::Cyan);
+        assert!(
+            buf[(proc_title_x, proc_y)]
+                .modifier
+                .contains(Modifier::BOLD)
+        );
+
+        let (flows_title_x, flows_y) = find_text_pos(buf, "Flows: All Processes");
+        assert!(flows_y > proc_y);
+        assert_eq!(buf[(0, flows_y)].fg, Color::Reset);
+        assert_eq!(buf[(flows_title_x, flows_y)].fg, Color::Reset);
+
+        // Switching pane focus flips borders & titles cleanly.
+        app.focused_pane = crate::app::FocusedPane::Flows;
+        terminal.draw(|frame| render(frame, &mut app)).unwrap();
+        let buf = terminal.backend().buffer();
+        assert_eq!(buf[(0, proc_y)].fg, Color::Reset);
+        assert_eq!(buf[(proc_title_x, proc_y)].fg, Color::Reset);
+        assert_eq!(buf[(0, flows_y)].fg, Color::Cyan);
+        assert_eq!(buf[(flows_title_x, flows_y)].fg, Color::Cyan);
+        assert!(
+            buf[(flows_title_x, flows_y)]
+                .modifier
+                .contains(Modifier::BOLD)
+        );
     }
 }

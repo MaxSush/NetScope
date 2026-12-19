@@ -1,11 +1,4 @@
 #include "PersistenceService.h"
-#include "PersistenceService.h"
-#include "PersistenceService.h"
-#include "PersistenceService.h"
-#include "PersistenceService.h"
-#include "PersistenceService.h"
-#include "PersistenceService.h"
-#include "PersistenceService.h"
 
 #include <unordered_map>
 #include <logger/Logger.h>
@@ -53,7 +46,7 @@ namespace netscope::storage
 					m_loopState = BatchLoopState::WAITING_FOR_EVENTS;
 					return !m_queue.IsShutdown() || !m_queue.Empty();
 				}
-				LOG_ERROR("Shutdown persistence flush failed ({} coalesced events up to seq={}): {}",
+				LOG_ERROR("[storage] Shutdown persistence flush failed coalesced_count={} highest_seq={} error='{}'",
 					m_batchBuffer.size(), m_batchHighestSeq, finalRes.message);
 				return false;
 			}
@@ -87,7 +80,8 @@ namespace netscope::storage
 		uint64_t ceiling = m_watermarkCeilingSeq.load(std::memory_order_acquire);
 		if (m_batchHighestSeq > ceiling)
 		{
-			LOG_WARN("Dropping batch seq={} exceeding UNHEALTHY watermark ceiling={}", m_batchHighestSeq, ceiling);
+			LOG_WARN("[storage] Dropping batch exceeding UNHEALTHY watermark ceiling highest_seq={} ceiling_seq={} coalesced_count={}",
+				m_batchHighestSeq, ceiling, m_batchBuffer.size());
 			m_batchBuffer.clear();
 			m_batchHighestSeq = 0;
 			m_loopState = BatchLoopState::WAITING_FOR_EVENTS;
@@ -106,15 +100,24 @@ namespace netscope::storage
 				{
 					m_health.store(PersistenceHealth::HEALTHY, std::memory_order_release);
 					m_hasRetryStart = false;
-					LOG_INFO("Persistence recovered from transient DB failure");
+					LOG_INFO("[storage] Persistence recovered from transient DB failure retries={}",
+						m_batchRetries.load(std::memory_order_relaxed));
 				}
 			}
 			return true;
 		}
 
-		LOG_ERROR("PersistBatch() failed (retaining batch of {} events up to seq={}): {}",
-			m_batchBuffer.size(), m_batchHighestSeq, res.message);
-		m_batchRetries.fetch_add(1, std::memory_order_relaxed);
+		const uint64_t retries = m_batchRetries.fetch_add(1, std::memory_order_relaxed) + 1;
+		if (retries == 1 || (retries % 20) == 0)
+		{
+			LOG_ERROR("[storage] Failed to persist batch; retaining for retry coalesced_count={} highest_seq={} retries={} error='{}'",
+				m_batchBuffer.size(), m_batchHighestSeq, retries, res.message);
+		}
+		else
+		{
+			LOG_DEBUG("[storage] Retrying failed persistence batch coalesced_count={} highest_seq={} retries={} error='{}'",
+				m_batchBuffer.size(), m_batchHighestSeq, retries, res.message);
+		}
 
 		{
 			std::lock_guard lock(m_stateMutex);
@@ -143,6 +146,10 @@ namespace netscope::storage
 			m_workerDone = true;
 		}
 		m_completionCv.notify_all();
+		LOG_INFO("[storage] Persistence worker stopped batches_committed={} raw_events={} coalesced_events={}",
+			m_batchesCommitted.load(std::memory_order_relaxed),
+			m_rawEventsInBatches.load(std::memory_order_relaxed),
+			m_coalescedEventsPersisted.load(std::memory_order_relaxed));
 	}
 
 	void PersistenceService::Stop()
@@ -174,9 +181,16 @@ namespace netscope::storage
 		auto res = m_db.BeginTransaction();
 		if (!res)
 		{
-			LOG_ERROR("Retention transaction failed: {}", res.message);
+			LOG_ERROR("[storage] Retention failed step=begin_transaction error='{}'", res.message);
 			return false;
 		}
+
+		auto failStep = [this](const char* step, const std::string& msg)
+		{
+			LOG_ERROR("[storage] Retention failed step={} error='{}'", step, msg);
+			m_db.Rollback();
+			return false;
+		};
 
 		// 1. Purge old closed flows
 		if (config.retentionHours > 0)
@@ -190,22 +204,16 @@ namespace netscope::storage
 			res = m_db.Prepare(PurgeFlowSql, statement);
 			if (!res)
 			{
-				LOG_ERROR("Retention Prepare(PurgeFlowSql) failed: {}", res.message);
-				m_db.Rollback();
-				return false;
+				return failStep("prepare_purge_flows", res.message);
 			}
 			res = statement->Bind(1, flowCutoff);
 			if (!res)
 			{
-				LOG_ERROR("Retention Bind(PurgeFlowSql) failed: {}", res.message);
-				m_db.Rollback();
-				return false;
+				return failStep("bind_purge_flows", res.message);
 			}
 			if (statement->Execute() != StepResult::DONE)
 			{
-				LOG_ERROR("Retention Execute(PurgeFlowSql) failed");
-				m_db.Rollback();
-				return false;
+				return failStep("execute_purge_flows", "statement step failed");
 			}
 		}
 
@@ -215,18 +223,14 @@ namespace netscope::storage
 		res = m_bandwidthRepository.RollUpDaily(yesterdayStart);
 		if (!res)
 		{
-			LOG_ERROR("Retention RollUpDaily(yesterday) failed: {}", res.message);
-			m_db.Rollback();
-			return false;
+			return failStep("rollup_process_daily_yesterday", res.message);
 		}
 		if (config.hourlyRetentionDays >= 1)
 		{
 			res = m_bandwidthRepository.RollUpDaily(todayStart);
 			if (!res)
 			{
-				LOG_ERROR("Retention RollUpDaily(today) failed: {}", res.message);
-				m_db.Rollback();
-				return false;
+				return failStep("rollup_process_daily_today", res.message);
 			}
 		}
 
@@ -235,18 +239,14 @@ namespace netscope::storage
 		res = m_bandwidthRepository.PurgeHourlyBefore(hourlyCutoff);
 		if (!res)
 		{
-			LOG_ERROR("Retention PurgeHourlyBefore failed: {}", res.message);
-			m_db.Rollback();
-			return false; 
+			return failStep("purge_process_hourly", res.message);
 		}
 
 		int64_t dailyCutoff = now - (static_cast<int64_t>(config.dailyRetentionDays) * 86400000);
 		res = m_bandwidthRepository.PurgeDailyBefore(dailyCutoff);
 		if (!res)
 		{
-			LOG_ERROR("Retention PurgeDailyBefore failed: {}", res.message);
-			m_db.Rollback();
-			return false;
+			return failStep("purge_process_daily", res.message);
 		}
 
 		// 4. Purge orphaned closed processes (preserve closed parents still referenced by retained children)
@@ -266,27 +266,21 @@ namespace netscope::storage
 		res = m_db.Execute(PurgeOrphanSql);
 		if (!res)
 		{
-			LOG_ERROR("Retention PurgeOrphanSql failed: {}", res.message);
-			m_db.Rollback();
-			return false;
+			return failStep("purge_orphan_processes", res.message);
 		}
 
 		// 5. Roll up interface bandwidth
 		res = m_interfaceBandwidthRepository.RollUpDaily(yesterdayStart);
 		if (!res)
 		{
-			LOG_ERROR("Retention interface RollUpDaily(yesterday) failed: {}", res.message);
-			m_db.Rollback();
-			return false;
+			return failStep("rollup_iface_daily_yesterday", res.message);
 		}
 		if (config.hourlyRetentionDays >= 1)
 		{
 			res = m_interfaceBandwidthRepository.RollUpDaily(todayStart);
 			if (!res)
 			{
-				LOG_ERROR("Retention interface RollUpDaily(today) failed: {}", res.message);
-				m_db.Rollback();
-				return false;
+				return failStep("rollup_iface_daily_today", res.message);
 			}
 		}
 
@@ -294,28 +288,23 @@ namespace netscope::storage
 		res = m_interfaceBandwidthRepository.PurgeHourlyBefore(hourlyCutoff);
 		if (!res)
 		{
-			LOG_ERROR("Retention interface PurgeHourlyBefore failed: {}", res.message);
-			m_db.Rollback();
-			return false;
+			return failStep("purge_iface_hourly", res.message);
 		}
 
 		res = m_interfaceBandwidthRepository.PurgeDailyBefore(dailyCutoff);
 		if (!res)
 		{
-			LOG_ERROR("Retention interface PurgeDailyBefore failed: {}", res.message);
-			m_db.Rollback();
-			return false;
+			return failStep("purge_iface_daily", res.message);
 		}
 
 		res = m_db.Commit();
 		if (!res)
 		{
-			LOG_ERROR("Retention commit failed: {}", res.message);
-			m_db.Rollback();
-			return false;
+			return failStep("commit", res.message);
 		}
 
-		LOG_INFO("Retention policy executed successfully");
+		LOG_INFO("[storage] Retention policy executed retention_hours={} hourly_days={} daily_days={}",
+			config.retentionHours, config.hourlyRetentionDays, config.dailyRetentionDays);
 		return true;
 	}
 
@@ -369,7 +358,8 @@ namespace netscope::storage
 			processId, hourStart, delta.uploadBytes, delta.downloadBytes, 1);
 		if (!res)
 		{
-			LOG_WARN("Failed to accumulate hourly bandwidth: {}", res.message);
+			LOG_WARN("[storage] Failed to accumulate process bandwidth granularity=hourly process_id={} error='{}'",
+				processId, res.message);
 			return res;
 		}
 
@@ -377,7 +367,8 @@ namespace netscope::storage
 			processId, dayStart, delta.uploadBytes, delta.downloadBytes, 1);
 		if (!res)
 		{
-			LOG_WARN("Failed to accumulate daily bandwidth: {}", res.message);
+			LOG_WARN("[storage] Failed to accumulate process bandwidth granularity=daily process_id={} error='{}'",
+				processId, res.message);
 		}
 		return res;
 	}
@@ -400,7 +391,7 @@ namespace netscope::storage
 		}
 		if (shouldNotify)
 		{
-			LOG_CRITICAL("Persistence entered UNHEALTHY state ({}): watermark ceiling={}",
+			LOG_CRITICAL("[storage] Persistence entered UNHEALTHY state reason='{}' ceiling_seq={}",
 				reason, m_watermarkCeilingSeq.load(std::memory_order_acquire));
 			if (m_onUnhealthy)
 			{
@@ -466,11 +457,9 @@ namespace netscope::storage
 						{
 							flowMap.emplace(e.flowSnapshot.key, FlowBatchEntry{ optimized.size(), FlowBatchState::UPDATED });
 							optimized.push_back(seqEvent);
-							//LOG_INFO("Updated");
 						}
 						else
 						{
-							//LOG_INFO("Replacing");
 							auto& entry = it->second;
 							if (entry.state == FlowBatchState::CREATED)
 							{
@@ -485,14 +474,12 @@ namespace netscope::storage
 					}
 					else if constexpr (std::is_same_v<T, processing::FlowCreatedEvent>)
 					{
-						//LOG_INFO("Created");
 						flowMap.emplace(e.flowSnapshot.key, FlowBatchEntry{ optimized.size(), FlowBatchState::CREATED });
 						optimized.push_back(seqEvent);
 
 					}
 					else if constexpr (std::is_same_v<T, processing::FlowClosedEvent>)
 					{
-						//LOG_INFO("Closed");
 						auto it = flowMap.find(e.flowSnapshot.key);
 						if (it == flowMap.end())
 						{
@@ -525,14 +512,14 @@ namespace netscope::storage
 					}
 					else
 					{
-						LOG_ERROR("Event Dropped");
+						LOG_ERROR("[storage] Dropped unknown domain event variant seq={}", seqEvent.seq);
 					}
 				},
 				seqEvent.event
 			);
 		}
-		LOG_DEBUG("Input batch size: {}", m_batchBuffer.size());
-		LOG_DEBUG("Optimized size: {}", optimized.size());
+		LOG_DEBUG("[storage] Coalesced persistence batch raw_count={} coalesced_count={} highest_seq={}",
+			m_currentBatchRawEvents, optimized.size(), m_batchHighestSeq);
 
 		m_batchBuffer.swap(optimized);
 	}
@@ -681,7 +668,8 @@ namespace netscope::storage
 			return result.Value();
 		}
 
-		LOG_ERROR("Failed to resolve process_id for pid={} start_time={}", process.pid, process.start_time);
+		LOG_ERROR("[storage] Failed to resolve process_id in DB pid={} start_time={} error='{}'",
+			process.pid, process.start_time, result.Error().message);
 		return -1;
 	}
 
@@ -705,7 +693,7 @@ namespace netscope::storage
 			{
 				return *ovPidIt->second;
 			}
-			LOG_WARN("process_id tombstoned for pid={} flow_id={}", pid, flowId);
+			LOG_WARN("[storage] process_id tombstoned in batch overlay pid={} flow_id={}", pid, flowId);
 			return -1;
 		}
 
@@ -714,7 +702,7 @@ namespace netscope::storage
 			return pidIt->second;
 		}
 
-		LOG_WARN("process_id cache miss for pid={} flow_id={}", pid, flowId);
+		LOG_WARN("[storage] process_id cache miss for flow pid={} flow_id={}", pid, flowId);
 		return -1;
 	}
 
@@ -939,7 +927,8 @@ namespace netscope::storage
 			delta.uploadPackets, delta.downloadPackets);
 		if (!res)
 		{
-			LOG_WARN("Failed to accumulate hourly interface bandwidth: {}", res.message);
+			LOG_WARN("[storage] Failed to accumulate interface bandwidth granularity=hourly iface='{}' error='{}'",
+				interfaceName, res.message);
 			return res;
 		}
 
@@ -949,7 +938,8 @@ namespace netscope::storage
 			delta.uploadPackets, delta.downloadPackets);
 		if (!res)
 		{
-			LOG_WARN("Failed to accumulate daily interface bandwidth: {}", res.message);
+			LOG_WARN("[storage] Failed to accumulate interface bandwidth granularity=daily iface='{}' error='{}'",
+				interfaceName, res.message);
 		}
 		return res;
 	}
@@ -958,9 +948,9 @@ namespace netscope::storage
 	{
 		uint32_t ifindex = snapshot.ifindex;
 
-		if (ifindex == 0)
+		if (ifindex == 0 && !snapshot.routeResolutionAttempted)
 		{
-			ifindex = m_interfaceResolver.ResolveRoute(snapshot.destination.address);
+			ifindex = m_interfaceResolver.ResolveRoute(snapshot.source.address, snapshot.destination.address);
 		}
 
 		if (ifindex == 0)

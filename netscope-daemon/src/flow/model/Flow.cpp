@@ -32,7 +32,28 @@ namespace netscope::flow
 		if (event.ifindex != 0)
 		{
 			m_snapshot.ifindex = event.ifindex;
+			m_snapshot.interfaceAttribution = InterfaceAttribution::EXACT;
 		}
+	}
+
+	void Flow::SetIfIndex(uint32_t ifindex, InterfaceAttribution attribution)
+	{
+		if (ifindex == 0 || attribution == InterfaceAttribution::UNKNOWN)
+		{
+			return;
+		}
+		if (m_snapshot.HasExactInterface() && attribution != InterfaceAttribution::EXACT)
+		{
+			return;
+		}
+		m_snapshot.ifindex = ifindex;
+		m_snapshot.interfaceAttribution = attribution;
+	}
+
+	void Flow::SetInferredIfIndex(uint32_t ifindex)
+	{
+		m_snapshot.routeResolutionAttempted = true;
+		SetIfIndex(ifindex, InterfaceAttribution::INFERRED);
 	}
 
 	pid_t Flow::GetPID() const

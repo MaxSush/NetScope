@@ -1,5 +1,5 @@
 #include "LifecycleScheduler.h"
-#include "LifecycleScheduler.h"
+#include <logger/Logger.h>
 #include <pipeline/LifecycleContext.h>
 
 namespace netscope::processing
@@ -33,6 +33,7 @@ namespace netscope::processing
 
 	void LifecycleScheduler::Shutdown()
 	{
+		LOG_INFO("[processing] Lifecycle scheduler shutting down processors={}", m_processors.size());
 		LifecycleContext context(Steady_Clock::now());
 		for (auto processor : m_processors)
 		{

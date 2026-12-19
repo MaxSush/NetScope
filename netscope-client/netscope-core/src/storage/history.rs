@@ -17,10 +17,8 @@ impl DatabaseReader {
         let restricted = uid_filter.is_some();
         Ok(HistoryBundle {
             interface_rollups_restricted: restricted,
-            closed_flows: self.recent_closed_flows_for_uid(
-                query.closed_flows_limit as usize,
-                uid_filter,
-            )?,
+            closed_flows: self
+                .recent_closed_flows_for_uid(query.closed_flows_limit as usize, uid_filter)?,
             process_hourly: self.process_hourly_bandwidth_for_uid(
                 query.process_hourly_since_ms,
                 query.process_hourly_limit as usize,
@@ -359,18 +357,25 @@ mod tests {
         assert_eq!(closed.len(), 2);
         assert_eq!(closed[0].close_reason, CloseReason::TcpFin);
 
-        let uid_bundle = reader.load_history_bundle(&HistoryQuery::default(), Some(1000)).unwrap();
+        let uid_bundle = reader
+            .load_history_bundle(&HistoryQuery::default(), Some(1000))
+            .unwrap();
         assert!(uid_bundle.interface_rollups_restricted);
         assert_eq!(uid_bundle.closed_flows.len(), 1);
         assert_eq!(uid_bundle.closed_flows[0].uid, Some(1000));
-        assert_eq!(uid_bundle.closed_flows[0].hostname.as_deref(), Some("one.one.one.one"));
+        assert_eq!(
+            uid_bundle.closed_flows[0].hostname.as_deref(),
+            Some("one.one.one.one")
+        );
         assert_eq!(uid_bundle.process_hourly.len(), 1);
         assert_eq!(uid_bundle.process_hourly[0].uid, Some(1000));
         assert_eq!(uid_bundle.process_daily.len(), 1);
         assert!(uid_bundle.interface_hourly.is_empty());
         assert!(uid_bundle.interface_daily.is_empty());
 
-        let admin_bundle = reader.load_history_bundle(&HistoryQuery::default(), None).unwrap();
+        let admin_bundle = reader
+            .load_history_bundle(&HistoryQuery::default(), None)
+            .unwrap();
         assert!(!admin_bundle.interface_rollups_restricted);
         assert_eq!(admin_bundle.closed_flows.len(), 2);
         assert_eq!(admin_bundle.interface_hourly.len(), 1);

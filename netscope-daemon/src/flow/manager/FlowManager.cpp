@@ -1,5 +1,6 @@
 #include "FlowManager.h"
 
+#include <logger/Logger.h>
 #include <pipeline/LifecycleContext.h>
 #include <iterator>
 #include <stdexcept>
@@ -49,6 +50,7 @@ namespace netscope::flow
 	void FlowManager::OnShutdown(processing::LifecycleContext& context)
 	{
 		auto closed = m_Table.CloseAllActive(CloseReason::CAPTURE_STOPPED);
+		LOG_INFO("[flow] Closed active flows on shutdown count={}", closed.size());
 		context.flowChanges.insert(
 			context.flowChanges.end(),
 			std::make_move_iterator(closed.begin()),

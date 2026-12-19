@@ -5,7 +5,18 @@ pub fn border_style(focused: bool) -> Style {
     if focused {
         Style::default().fg(Color::Cyan)
     } else {
-        Style::default().fg(Color::DarkGray)
+        Style::default().fg(Color::Reset)
+    }
+}
+
+/// Style for panel block titles; keeps unfocused panel titles legible on both light and dark themes.
+pub fn title_style(focused: bool) -> Style {
+    if focused {
+        Style::default()
+            .fg(Color::Cyan)
+            .add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().fg(Color::Reset)
     }
 }
 
@@ -22,10 +33,27 @@ pub fn selected_row_style() -> Style {
         .add_modifier(Modifier::BOLD)
 }
 
+/// Style for unselected tab titles and tab dividers; `Color::Reset` adapts to light and dark themes.
+pub fn inactive_tab_style() -> Style {
+    Style::default().fg(Color::Reset)
+}
+
 pub fn active_tab_style() -> Style {
     Style::default()
         .bg(Color::Cyan)
         .fg(Color::Black)
+        .add_modifier(Modifier::BOLD)
+}
+
+/// Base style for footer hint labels; `Color::Reset` stays legible on both light and dark themes.
+pub fn footer_style() -> Style {
+    Style::default().fg(Color::Reset)
+}
+
+/// Emphasized style for `[key]` tokens in the bottom help bar.
+pub fn footer_key_style() -> Style {
+    Style::default()
+        .fg(Color::Reset)
         .add_modifier(Modifier::BOLD)
 }
 

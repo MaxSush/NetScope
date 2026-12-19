@@ -28,7 +28,8 @@ The NetScope C++17 daemon (`netscope-daemon/`) consists of the following CMake t
     *   **Dependencies:** `PRIVATE NetScopeApplication`, `PRIVATE NetScopeFlow`, `PRIVATE NetScopePacketCapture`, `PRIVATE NetScopeProcess`, `PRIVATE NetScopeProcessor`
 
 > **Note:** Terminal presentation lives externally in the `netscope-client/` Rust workspace (`netscope-core` +
-> `netscope-tui`, with `netscope-desktop` planned for Phase 5) on top of **SQLite (`v5`)**, **UDS binary IPC (`v4`)** with
+> `netscope-tui`, with `netscope-desktop` planned as a future desktop client) on top of **SQLite (`v5`)**, **UDS binary
+> IPC (`v4`)** with
 > daemon-enforced `SO_PEERCRED` per-user isolation, and **`runtime.toml`** discovery.
 
 ---

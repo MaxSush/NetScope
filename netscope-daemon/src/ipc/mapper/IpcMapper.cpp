@@ -1,6 +1,7 @@
 #include "IpcMapper.h"
 
 #include <limits>
+#include <logger/Logger.h>
 
 namespace netscope::ipc
 {
@@ -120,6 +121,7 @@ namespace netscope::ipc
 				}
 				else
 				{
+					LOG_WARN("[ipc] Skipped serialization for unknown domain event seq={}", event.seq);
 					return {};
 				}
 			}, event.event);
