@@ -1,16 +1,16 @@
 <div align="center">
 
-# NetScope
+# FlowTail
 
-**High-performance Linux eBPF network monitoring daemon (`netscoped`) and interactive Rust terminal dashboard (
-`netscope-tui`)**
+**High-performance Linux eBPF network monitoring daemon (`flowtaild`) and interactive Rust terminal dashboard (
+`flowtail-tui`)**
 
 [![OS](https://img.shields.io/badge/Ubuntu-24.04%20LTS-E95420?logo=ubuntu&logoColor=white)](https://ubuntu.com/)
 [![Kernel](https://img.shields.io/badge/Linux-eBPF%20%7C%20Ring%20Buffer-FCC624?logo=linux&logoColor=black)](#architecture)
 [![Daemon](https://img.shields.io/badge/Daemon-C%2B%2B17-00599C?logo=cplusplus&logoColor=white)](#build-from-source)
 [![Client](https://img.shields.io/badge/Client-Rust%20%7C%20ratatui-DEA584?logo=rust&logoColor=black)](#build-from-source)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Release](https://img.shields.io/badge/Release-v0.1.0-blue)](https://github.com/MaxSush/NetScope/releases/tag/v0.1.0)
+[![Release](https://img.shields.io/badge/Release-v0.1.0-blue)](https://github.com/MaxSush/FlowTail/releases/tag/v0.1.0)
 
 [Overview](#overview) ·
 [Key Capabilities](#key-capabilities) ·
@@ -24,7 +24,7 @@
 
 <br/>
 
-![NetScope Live Monitor Demo](docs/gif/netscope_live_monitor.gif)
+![FlowTail Live Monitor Demo](docs/gif/flowtail_live_monitor.gif)
 
 </div>
 
@@ -32,29 +32,29 @@
 
 ## Overview
 
-NetScope instruments socket traffic and hostname resolution directly inside the Linux kernel using **eBPF**, streams
+FlowTail instruments socket traffic and hostname resolution directly inside the Linux kernel using **eBPF**, streams
 telemetry to user space over lock-free kernel **Ring Buffers**, and coordinates per-process flow attribution through a
-bounded, multi-threaded **C++17 daemon (`netscoped`)**.
+bounded, multi-threaded **C++17 daemon (`flowtaild`)**.
 
-`netscoped` runs headlessly as an unprivileged `systemd` service—persisting process hierarchies, owner UIDs, flow
+`flowtaild` runs headlessly as an unprivileged `systemd` service—persisting process hierarchies, owner UIDs, flow
 history, and hourly/daily bandwidth rollups to **SQLite (WAL mode)** while enforcing kernel-verified **per-user
 isolation (`SO_PEERCRED`)** over a **Unix Domain Socket** binary IPC stream.
 
-Presentation and client logic are decoupled in the `netscope-client/` Cargo workspace:
+Presentation and client logic are decoupled in the `flowtail-client/` Cargo workspace:
 
-- **`netscope-core`**: Reusable Rust library handling zero-flag runtime discovery, async binary IPC streaming with
+- **`flowtail-core`**: Reusable Rust library handling zero-flag runtime discovery, async binary IPC streaming with
   replay/resync, read-only SQLite WAL snapshots and history queries, parent-child process tree aggregation, and
   rate/sparkline tracking.
-- **`netscope-tui`**: Interactive 4-tab `ratatui` terminal monitor (`netscope-tui`) supporting live per-user or root
+- **`flowtail-tui`**: Interactive 4-tab `ratatui` terminal monitor (`flowtail-tui`) supporting live per-user or root
   monitoring as well as offline database inspection.
-- **`netscope-desktop`** *(Planned)*: Native Linux desktop UI (React + TypeScript + Tauri 2) planned after the `v1.0.0`
+- **`flowtail-desktop`** *(Planned)*: Native Linux desktop UI (React + TypeScript + Tauri 2) planned after the `v1.0.0`
   Daemon + TUI stability release.
 
 ---
 
 ## Key Capabilities
 
-### Kernel Telemetry & Daemon (`netscoped`)
+### Kernel Telemetry & Daemon (`flowtaild`)
 
 - **Zero-Overhead Kernel Capture (`eBPF`):** Attaches `fentry/tcp_sendmsg`, `fexit/tcp_recvmsg`, `fentry/udp_sendmsg`,
   `fexit/udp_recvmsg`, `fentry/udpv6_sendmsg`, `fexit/udpv6_recvmsg`, `fentry/tcp_set_state`, and
@@ -85,7 +85,7 @@ Presentation and client logic are decoupled in the `netscope-client/` Cargo work
 - **Self-Monitoring Health Telemetry:** Tracks kernel ring-buffer drops, internal queue high-watermarks and overflows,
   persistence batch retries, retention passes, and slow-client disconnects via periodic and shutdown health summaries.
 
-### Interactive Terminal Dashboard (`netscope-tui`)
+### Interactive Terminal Dashboard (`flowtail-tui`)
 
 - **Zero-Flag Auto-Discovery & Offline Modes:** Automatically discovers active daemon socket and database locations on
   launch without required path arguments, and also supports offline database browsing and CLI summary dumps.
@@ -102,10 +102,10 @@ Presentation and client logic are decoupled in the `netscope-client/` Cargo work
 
 ## Security & Isolation Model
 
-NetScope is built around least-privilege telemetry collection and strict multi-user isolation:
+FlowTail is built around least-privilege telemetry collection and strict multi-user isolation:
 
-1. **Unprivileged Service Identity (`netscope:netscope`):**
-   When installed via `.deb` and managed by `systemd`, `netscoped` never runs as `root`. It executes as a dedicated
+1. **Unprivileged Service Identity (`flowtail:flowtail`):**
+   When installed via `.deb` and managed by `systemd`, `flowtaild` never runs as `root`. It executes as a dedicated
    system account granted only the minimal Linux capabilities required for kernel capture and executable inspection
    (`CAP_BPF`, `CAP_NET_ADMIN`, `CAP_PERFMON`, `CAP_SYS_RESOURCE`, `CAP_SYS_PTRACE`), reinforced with
    `NoNewPrivileges=yes`, `ProtectSystem=strict`, `ProtectHome=yes`, and `PrivateTmp=yes`.
@@ -117,7 +117,7 @@ NetScope is built around least-privilege telemetry collection and strict multi-u
       owned by their own UID, with cross-UID parent metadata redacted.
 3. **Private Storage & Fail-Closed Defaults:**
    The SQLite database, WAL files, and daemon logs live inside `0700` / `0750` directories with `0600` file permissions
-   owned by `netscope:netscope`. Unprivileged users cannot read raw database files directly and instead bootstrap
+   owned by `flowtail:flowtail`. Unprivileged users cannot read raw database files directly and instead bootstrap
    snapshots and history safely over the authenticated IPC socket. Legacy or unattributed records with unknown UIDs fail
    closed to admin-only visibility.
 4. **Atomic Runtime Discovery:**
@@ -144,7 +144,7 @@ NetScope is built around least-privilege telemetry collection and strict multi-u
       └─► Ring Buffer (packet, close & exit stream)                            │
                      │                                                         │
 =====================┴=========================================================┴=======================================
-                                     USER-SPACE DAEMON (netscoped, C++17)
+                                     USER-SPACE DAEMON (flowtaild, C++17)
 =====================┬=========================================================┬=======================================
                      │                                                         │
                      └────────────────────────────┐                            │
@@ -190,17 +190,17 @@ NetScope is built around least-privilege telemetry collection and strict multi-u
   ┌───────────────────────────────┐ ┌───────────────┴──────────┐               ┌────────────────────┐
   │     Runtime Metadata File     │ │    SQLite WAL (0600)     │               │ Shared Unix Socket │
   │     Auto-discovery (0644)     │ │        private DB;       │               │ (0666, SO_PEERCRED │
-  │ paths for UI; removed on stop │ │      netscope-owned      │               │ enforces UID scope)│
+  │ paths for UI; removed on stop │ │      flowtail-owned      │               │ enforces UID scope)│
   └───────────────▲───────────────┘ └───────────────▲──────────┘               └─────────▲──────────┘
                   │                                 │                                    │
                   └─────────────────────────────────┴────────────────┬───────────────────┘
                                                                      │
 =====================================================================┴=================================================
-                                    RUST CLIENT WORKSPACE (netscope-client/)
+                                    RUST CLIENT WORKSPACE (flowtail-client/)
 ===========================================================┬===========================================================
                                                            │
                         ┌──────────────────────────────────▼──────────────────────────────────┐
-                        │                            netscope-core                            │
+                        │                            flowtail-core                            │
                         │  • Zero-flag daemon & runtime discovery                             │
                         │  • Async binary IPC client (auto-reconnect & resync)                │
                         │  • Read-only SQLite v5 WAL snapshot & history reader                │
@@ -209,7 +209,7 @@ NetScope is built around least-privilege telemetry collection and strict multi-u
                                                            │
                                           ┌────────────────┴────────────────┐
                                           ▼                                 ▼
-                                 netscope-tui (✅)                 netscope-desktop (⏳)
+                                 flowtail-tui (✅)                 flowtail-desktop (⏳)
                                4-tab ratatui monitor             Planned Tauri 2 + React UI
 =======================================================================================================================
   Control & Ops: ConfigLoader (strict TOML) + Rotating Logs + Startup Recovery (live /proc reseed) +
@@ -227,33 +227,33 @@ NetScope is built around least-privilege telemetry collection and strict multi-u
 
 ### 1. Download & Install the `.deb` Release
 
-Download `netscope_0.1.0_amd64.deb` from [GitHub Releases](https://github.com/MaxSush/NetScope/releases), then install
+Download `flowtail_0.1.0_amd64.deb` from [GitHub Releases](https://github.com/MaxSush/FlowTail/releases), then install
 and check the service:
 
 ```bash
 sudo apt update
-sudo apt install -y ./netscope_0.1.0_amd64.deb
-sudo systemctl status netscoped.service   # uses /etc/netscope/netscope-config.toml (start service if inactive)
+sudo apt install -y ./flowtail_0.1.0_amd64.deb
+sudo systemctl status flowtaild.service   # uses /etc/flowtail/flowtail-config.toml (start service if inactive)
 ```
 
 ### 2. Launch the Terminal UI
 
 ```bash
 # Monitor only your current user's traffic (enforced via SO_PEERCRED)
-netscope-tui
+flowtail-tui
 
 # Monitor another user's traffic (runs under that user's UID & HOME)
-sudo -Hu <username> netscope-tui
+sudo -Hu <username> flowtail-tui
 
 # Monitor whole-system traffic across all users & host-wide interface history
-sudo netscope-tui
+sudo flowtail-tui
 ```
 
 ---
 
 ## Build from Source
 
-For source compiling of `netscoped` and `netscope-tui` locally:
+For source compiling of `flowtaild` and `flowtail-tui` locally:
 
 ### 1. Install Build Prerequisites (Ubuntu 24.04 LTS)
 
@@ -266,14 +266,14 @@ For source compiling of `netscoped` and `netscope-tui` locally:
   ```
 
 - **Rust Toolchain Requirement:** Requires **Rust 2024 edition (`rustc >= 1.85`)** and `cargo` to compile
-  `netscope-core` and `netscope-tui`. Download and install Rust from the
+  `flowtail-core` and `flowtail-tui`. Download and install Rust from the
   official [Rust installation page](https://www.rust-lang.org/tools/install).
 
-### 2. Build, Test & Run `netscoped` (`netscope-daemon/`)
+### 2. Build, Test & Run `flowtaild` (`flowtail-daemon/`)
 
 ```bash
-git clone https://github.com/MaxSush/NetScope.git
-cd NetScope/netscope-daemon
+git clone https://github.com/MaxSush/FlowTail.git
+cd FlowTail/flowtail-daemon
 
 cmake --preset linux-release   # or linux-debug
 cmake --build --preset linux-release -j"$(nproc)"
@@ -281,24 +281,24 @@ ctest --preset linux-release --output-on-failure
 ```
 
 `vmlinux.h` is generated automatically via `bpftool` from `/sys/kernel/btf/vmlinux` during the build, and
-`netscope-config.dev.toml` is staged next to `netscoped`:
+`flowtail-config.dev.toml` is staged next to `flowtaild`:
 
 ```bash
-cd out/build/linux-release/app/netscope
+cd out/build/linux-release/app/flowtail
 # pass --config to run with local dev paths instead
-sudo ./netscoped --config netscope-config.dev.toml
+sudo ./flowtaild --config flowtail-config.dev.toml
 ```
 
-### 3. Build, Test, Lint & Run `netscope-tui` (`netscope-client/`)
+### 3. Build, Test, Lint & Run `flowtail-tui` (`flowtail-client/`)
 
 ```bash
-# From the repository root (NetScope/)
-cd netscope-client
+# From the repository root (FlowTail/)
+cd flowtail-client
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 
 # Launch live terminal monitor (auto-discovers socket & DB)
-cargo run -p netscope-tui
+cargo run -p flowtail-tui
 ```
 
 ### 4. Build a `.deb` Package Locally (Optional)
@@ -322,7 +322,7 @@ Verified on **Ubuntu 24.04 LTS (`x86_64`)**:
 | **System C++ Libraries**   | `SQLite3`, `fmt`, `spdlog`                 | `SQLite3 3.45.1`; `fmt` & `spdlog` (Ubuntu 24.04 LTS)                                                                                                                                          |
 | **CMake FetchContent**     | `tomlplusplus`, `GoogleTest`               | `tomlplusplus v3.4.0`, `GoogleTest v1.14.0`                                                                                                                                                    |
 | **Rust Toolchain**         | `rustc` / `cargo`                          | Rust `2024` edition (`rustc >= 1.85`)                                                                                                                                                          |
-| **Rust Core & TUI Crates** | `netscope-client` workspace (`Cargo.lock`) | `ratatui 0.29.0`, `tokio 1.54.2`, `rusqlite 0.32.1`, `crossterm 0.28.1`, `clap 4.6.10`, `serde 1.0.230`, `toml 0.8.23`, `thiserror 2.0.21`, `futures 0.3.34`, `libc 0.2.191`, `tracing 0.1.45` |
+| **Rust Core & TUI Crates** | `flowtail-client` workspace (`Cargo.lock`) | `ratatui 0.29.0`, `tokio 1.54.2`, `rusqlite 0.32.1`, `crossterm 0.28.1`, `clap 4.6.10`, `serde 1.0.230`, `toml 0.8.23`, `thiserror 2.0.21`, `futures 0.3.34`, `libc 0.2.191`, `tracing 0.1.45` |
 
 ---
 
@@ -330,25 +330,25 @@ Verified on **Ubuntu 24.04 LTS (`x86_64`)**:
 
 ### Discovery & File Locations
 
-- **Daemon config priority:** `/etc/netscope/netscope-config.toml` -> `$XDG_CONFIG_HOME` /
-  `~/.config/netscope/netscope-config.toml` -> `--config <path>` (strict fail-fast validation on malformed or missing
+- **Daemon config priority:** `/etc/flowtail/flowtail-config.toml` -> `$XDG_CONFIG_HOME` /
+  `~/.config/flowtail/flowtail-config.toml` -> `--config <path>` (strict fail-fast validation on malformed or missing
   overrides).
-- **Runtime discovery:** `netscoped` publishes active paths to `/run/netscope/runtime.toml` (or `$XDG_RUNTIME_DIR` /
+- **Runtime discovery:** `flowtaild` publishes active paths to `/run/flowtail/runtime.toml` (or `$XDG_RUNTIME_DIR` /
   `$XDG_STATE_HOME` fallback when unprivileged) and removes it on clean shutdown.
-- **Logs:** Daemon logs write to `/var/log/netscope/netscope.log` under `systemd` (configurable via
-  `[general].log_file`); TUI logs write to `$XDG_STATE_HOME/netscope/netscope-tui.log`
-  (`~/.local/state/netscope/netscope-tui.log`).
+- **Logs:** Daemon logs write to `/var/log/flowtail/flowtail.log` under `systemd` (configurable via
+  `[general].log_file`); TUI logs write to `$XDG_STATE_HOME/flowtail/flowtail-tui.log`
+  (`~/.local/state/flowtail/flowtail-tui.log`).
 
 ### CLI Flags
 
 | Binary         | Flag                           | Description                                                                                             |
 |----------------|--------------------------------|---------------------------------------------------------------------------------------------------------|
-| `netscoped`    | `--config <path>`              | Load an explicit TOML configuration file (fails fast if missing or invalid)                             |
-| `netscoped`    | `-v, --version` / `-h, --help` | Print version or usage information                                                                      |
-| `netscope-tui` | `--refresh-ms <100..10000>`    | UI & rate calculation tick interval in milliseconds (default: `500`)                                    |
-| `netscope-tui` | `--offline`                    | Browse persisted SQLite snapshots and history without connecting to IPC *(requires DB read permission)* |
-| `netscope-tui` | `--dump-db`                    | Print a persisted SQLite snapshot + rollup summary and exit *(requires DB read permission)*             |
-| `netscope-tui` | `-V, --version` / `-h, --help` | Print version or usage information                                                                      |
+| `flowtaild`    | `--config <path>`              | Load an explicit TOML configuration file (fails fast if missing or invalid)                             |
+| `flowtaild`    | `-v, --version` / `-h, --help` | Print version or usage information                                                                      |
+| `flowtail-tui` | `--refresh-ms <100..10000>`    | UI & rate calculation tick interval in milliseconds (default: `500`)                                    |
+| `flowtail-tui` | `--offline`                    | Browse persisted SQLite snapshots and history without connecting to IPC *(requires DB read permission)* |
+| `flowtail-tui` | `--dump-db`                    | Print a persisted SQLite snapshot + rollup summary and exit *(requires DB read permission)*             |
+| `flowtail-tui` | `-V, --version` / `-h, --help` | Print version or usage information                                                                      |
 
 ### Interactive TUI Keybindings
 
@@ -402,21 +402,21 @@ high-churn UDP flows, and competing fast vs. deliberately stalled Unix socket cl
 
 | Milestone                           | Scope & Deliverables                                                                                                                                                                        | Status               |
 |-------------------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|----------------------|
-| **`v0.1.0` Release (Ubuntu 24.04)** | eBPF capture (`netscoped`), SQLite v5 WAL + rollups, `SO_PEERCRED` binary IPC v4, `netscope-core`, 4-tab `netscope-tui`, `systemd` unit, `.deb` packaging, load/soak verification & release | ✅ Complete          |
-| **`v1.0.0` Stable Release**         | Multi-distro Debian `.deb` compatibility testing, edge-case hardening, and extended stability validation across **Daemon + TUI** (`netscoped` + `netscope-tui`)                              | 🔄 Next              |
-| **`netscope-desktop`**              | Native Linux desktop UI (**React + TypeScript + Tauri 2**) reusing `netscope-core`                                                                                                          | ⏳ Future            |
+| **`v0.1.0` Release (Ubuntu 24.04)** | eBPF capture (`flowtaild`), SQLite v5 WAL + rollups, `SO_PEERCRED` binary IPC v4, `flowtail-core`, 4-tab `flowtail-tui`, `systemd` unit, `.deb` packaging, load/soak verification & release | ✅ Complete          |
+| **`v1.0.0` Stable Release**         | Multi-distro Debian `.deb` compatibility testing, edge-case hardening, and extended stability validation across **Daemon + TUI** (`flowtaild` + `flowtail-tui`)                              | 🔄 Next              |
+| **`flowtail-desktop`**              | Native Linux desktop UI (**React + TypeScript + Tauri 2**) reusing `flowtail-core`                                                                                                          | ⏳ Future            |
 
 ---
 
 ## Project Structure
 
 ```text
-NetScope/
+FlowTail/
 ├── LICENSE                        # MIT License
 ├── docs/                          # CODEMAP.md, STATE.md, architecture.svg & demo GIFs
 ├── packaging/                     # Debian .deb builder & maintainer scripts
-├── netscope-daemon/               # C++17 / eBPF headless daemon
-│   ├── app/netscope/              # netscoped CLI entry point & signal/event loop
+├── flowtail-daemon/               # C++17 / eBPF headless daemon
+│   ├── app/flowtail/              # flowtaild CLI entry point & signal/event loop
 │   ├── scripts/                   # Config templates, systemd unit & benchmark harness
 │   ├── tests/                     # GoogleTest unit, hardening, IPC & telemetry tests
 │   └── src/
@@ -430,10 +430,10 @@ NetScope/
 │       ├── processing/            # Event pipeline, ordered coordinator & lifecycle sweeps
 │       ├── shared/                # Domain events, snapshots, query DTOs & interfaces
 │       └── storage/               # SQLite WAL v5, migrations, query provider & persistence
-└── netscope-client/               # Rust workspace
+└── flowtail-client/               # Rust workspace
     ├── Cargo.toml
-    ├── netscope-core/             # Reusable library (discovery, IPC v4, SQLite v5, tree, rates)
-    └── netscope-tui/              # 4-tab ratatui terminal UI binary
+    ├── flowtail-core/             # Reusable library (discovery, IPC v4, SQLite v5, tree, rates)
+    └── flowtail-tui/              # 4-tab ratatui terminal UI binary
 ```
 
 ---
@@ -441,32 +441,32 @@ NetScope/
 ## Demo Gallery
 
 ### `.deb` Package Install & `systemd` Service
-One-step installation via `apt` setting up the unprivileged `netscope:netscope` service (`netscoped.service`), eBPF objects, and default config.
+One-step installation via `apt` setting up the unprivileged `flowtail:flowtail` service (`flowtaild.service`), eBPF objects, and default config.
 
-![NetScope Install and Service Demo](docs/gif/netscope_install_service.gif)
+![FlowTail Install and Service Demo](docs/gif/flowtail_install_service.gif)
 
 ### Per-User Isolation (`SO_PEERCRED`)
-Non-root sessions (`netscope-tui`) automatically scope processes, live flows, and history strictly to the caller's UID (`[User (<name>/<uid>)]`), while `sudo netscope-tui` unlocks whole-system telemetry (`[System (root/admin)]`).
+Non-root sessions (`flowtail-tui`) automatically scope processes, live flows, and history strictly to the caller's UID (`[User (<name>/<uid>)]`), while `sudo flowtail-tui` unlocks whole-system telemetry (`[System (root/admin)]`).
 
-![NetScope Per-User Isolation Demo](docs/gif/netscope_per_user_isolation.gif)
+![FlowTail Per-User Isolation Demo](docs/gif/flowtail_per_user_isolation.gif)
 
 ### Global Flows & Per-Interface Monitoring (`[2] Flows` & `[3] Interfaces`)
 Live search (`/`), multi-column sorting (`s`/`S`), resolved DNS/TLS SNI hostnames across all visible flows, and per-interface TX/RX throughput breakdown.
 
-![NetScope Flows and Interfaces Demo](docs/gif/netscope_flows_interfaces.gif)
+![FlowTail Flows and Interfaces Demo](docs/gif/flowtail_flows_interfaces.gif)
 
 ### Persistent History & Bandwidth Rollups (`[4] History`)
 Closed flows plus hourly and daily process/interface rollups retrieved from SQLite WAL (`HISTORY_REQ` over IPC when live, or directly via `--offline`).
 
-![NetScope History and Rollups Demo](docs/gif/netscope_history_rollups.gif)
+![FlowTail History and Rollups Demo](docs/gif/flowtail_history_rollups.gif)
 
 ### CLI Options & Offline Database Summary (`--dump-db`)
 Inspect CLI flags and print a persisted SQLite v5 snapshot + rollup summary directly from the terminal.
 
-![NetScope CLI Options and Dump DB Demo](docs/gif/netscope_options_dump_db.gif)
+![FlowTail CLI Options and Dump DB Demo](docs/gif/flowtail_options_dump_db.gif)
 
 ---
 
 ## License
 
-NetScope is open-source software licensed under the [MIT License](LICENSE).
+FlowTail is open-source software licensed under the [MIT License](LICENSE).

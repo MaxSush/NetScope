@@ -1,0 +1,41 @@
+[Unit]
+Description=FlowTail Network Monitor Daemon
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/flowtaild --config /etc/flowtail/flowtail-config.toml
+
+# Static user (NOT DynamicUser — ephemeral state/runtime identity breaks persistent DB ownership)
+User=flowtail
+Group=flowtail
+
+# Keep SQLite DB, WAL/SHM, and logs private to flowtail (0600 / 0700).
+# IpcStreamServer / WriteRuntimeInfo explicitly chmod runtime.toml (0644) and flowtail.sock (0666).
+UMask=0077
+
+# Restart policy
+Restart=on-failure
+RestartSec=3
+# WatchdogSec intentionally omitted until sd_notify is implemented
+
+# Capabilities (minimum privilege — CAP_SYS_PTRACE enables /proc/<pid>/exe readlink across users)
+CapabilityBoundingSet=CAP_BPF CAP_NET_ADMIN CAP_PERFMON CAP_SYS_RESOURCE CAP_SYS_PTRACE
+AmbientCapabilities=CAP_BPF CAP_NET_ADMIN CAP_PERFMON CAP_SYS_RESOURCE CAP_SYS_PTRACE
+
+# File system isolation
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+
+# Directories (systemd creates these automatically)
+StateDirectory=flowtail
+StateDirectoryMode=0700
+RuntimeDirectory=flowtail
+RuntimeDirectoryMode=0755
+LogsDirectory=flowtail
+LogsDirectoryMode=0750
+
+[Install]
+WantedBy=multi-user.target

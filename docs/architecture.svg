@@ -1,8 +1,8 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1240" height="1520" viewBox="0 0 1240 1520" role="img"
      aria-labelledby="title desc">
-    <title id="title">NetScope System Architecture</title>
-    <desc id="desc">Classic light-mode ASCII-style architecture diagram of NetScope: Linux Kernel Space (eBPF),
-        User-Space Daemon (netscoped), and Rust Client Workspace (netscope-client).
+    <title id="title">FlowTail System Architecture</title>
+    <desc id="desc">Classic light-mode ASCII-style architecture diagram of FlowTail: Linux Kernel Space (eBPF),
+        User-Space Daemon (flowtaild), and Rust Client Workspace (flowtail-client).
     </desc>
 
     <defs>
@@ -90,11 +90,11 @@
     <line x1="870" y1="188" x2="870" y2="300" class="wire"/>
 
     <!-- =================================================================== -->
-    <!-- USER-SPACE DAEMON (netscoped, C++17)                                -->
+    <!-- USER-SPACE DAEMON (flowtaild, C++17)                                -->
     <!-- =================================================================== -->
     <line x1="24" y1="300" x2="1216" y2="300" class="rule"/>
     <line x1="24" y1="304" x2="1216" y2="304" class="rule"/>
-    <text x="560" y="325" text-anchor="middle" class="hdr">USER-SPACE DAEMON (netscoped, C++17)</text>
+    <text x="560" y="325" text-anchor="middle" class="hdr">USER-SPACE DAEMON (flowtaild, C++17)</text>
     <line x1="24" y1="336" x2="1216" y2="336" class="rule"/>
     <line x1="24" y1="340" x2="1216" y2="340" class="rule"/>
 
@@ -205,7 +205,7 @@
     <rect x="376" y="1022" width="280" height="86" class="box"/>
     <text x="516" y="1048" text-anchor="middle" class="box-title">SQLite WAL (0600)</text>
     <text x="516" y="1070" text-anchor="middle" class="mono">private DB;</text>
-    <text x="516" y="1088" text-anchor="middle" class="mono">netscope-owned</text>
+    <text x="516" y="1088" text-anchor="middle" class="mono">flowtail-owned</text>
 
     <!-- IPC Server -> Shared Unix Socket -->
     <line x1="920" y1="966" x2="920" y2="1018" class="wire" marker-end="url(#arrow)"/>
@@ -224,19 +224,19 @@
     <line x1="620" y1="1144" x2="620" y2="1164" class="wire"/>
 
     <!-- =================================================================== -->
-    <!-- RUST CLIENT WORKSPACE (netscope-client/)                            -->
+    <!-- RUST CLIENT WORKSPACE (flowtail-client/)                            -->
     <!-- =================================================================== -->
     <line x1="24" y1="1164" x2="1216" y2="1164" class="rule"/>
     <line x1="24" y1="1168" x2="1216" y2="1168" class="rule"/>
-    <text x="620" y="1189" text-anchor="middle" class="hdr">RUST CLIENT WORKSPACE (netscope-client/)</text>
+    <text x="620" y="1189" text-anchor="middle" class="hdr">RUST CLIENT WORKSPACE (flowtail-client/)</text>
     <line x1="24" y1="1200" x2="1216" y2="1200" class="rule"/>
     <line x1="24" y1="1204" x2="1216" y2="1204" class="rule"/>
 
     <line x1="620" y1="1204" x2="620" y2="1226" class="wire" marker-end="url(#arrow)"/>
 
-    <!-- netscope-core -->
+    <!-- flowtail-core -->
     <rect x="270" y="1230" width="700" height="114" class="box"/>
-    <text x="620" y="1254" text-anchor="middle" class="box-title">netscope-core</text>
+    <text x="620" y="1254" text-anchor="middle" class="box-title">flowtail-core</text>
     <text x="296" y="1277" class="mono">• Zero-flag daemon &amp; runtime discovery</text>
     <text x="296" y="1296" class="mono">• Async binary IPC client (auto-reconnect &amp; resync)</text>
     <text x="296" y="1315" class="mono">• Read-only SQLite v5 WAL snapshot &amp; history reader</text>
@@ -246,10 +246,10 @@
     <path d="M 620 1344 L 620 1364 L 440 1364 L 440 1384" class="wire" marker-end="url(#arrow)"/>
     <path d="M 620 1364 L 800 1364 L 800 1384" class="wire" marker-end="url(#arrow)"/>
 
-    <text x="440" y="1404" text-anchor="middle" class="box-title">netscope-tui (✓)</text>
+    <text x="440" y="1404" text-anchor="middle" class="box-title">flowtail-tui (✓)</text>
     <text x="440" y="1423" text-anchor="middle" class="mono">4-tab ratatui monitor</text>
 
-    <text x="800" y="1404" text-anchor="middle" class="box-title">netscope-desktop (planned)</text>
+    <text x="800" y="1404" text-anchor="middle" class="box-title">flowtail-desktop (planned)</text>
     <text x="800" y="1423" text-anchor="middle" class="mono">Planned Tauri 2 + React UI</text>
 
     <!-- Control & Ops Footer -->

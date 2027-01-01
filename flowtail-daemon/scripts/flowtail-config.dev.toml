@@ -1,0 +1,47 @@
+# FlowTail Local Development Configuration
+# Without --config, flowtaild uses flowtail-config.toml; pass --config for local dev paths.
+#
+# Run from build output directory (flowtail-config.dev.toml is staged alongside flowtaild):
+#   sudo ./flowtaild --config flowtail-config.dev.toml
+
+[general]
+database_path = "flowtail.db"
+bpf_object_path = "packet_monitor.bpf.o"
+hostname_bpf_object_path = "hostname_capture.bpf.o"
+log_level = "info"
+log_file = "logs/flowtail.log"
+log_max_size_mb = 10
+log_max_files = 3
+raw_queue_capacity = 65536
+shutdown_drain_timeout_ms = 5000
+health_log_interval_secs = 60
+
+[flow]
+idle_timeout_secs = 30
+tcp_idle_hard_timeout_secs = 600
+udp_idle_close_timeout_secs = 60
+eviction_timeout_secs = 60
+
+[process]
+eviction_timeout_secs = 60
+ignored_processes = []
+
+[persistence]
+batch_size = 1000
+batch_delay_ms = 1000
+queue_capacity = 100000
+degraded_timeout_secs = 300
+
+[retention]
+retention_hours = 0
+hourly_retention_days = 7
+daily_retention_days = 365
+check_interval_secs = 3600
+
+[lifecycle]
+interval_secs = 5
+
+[ipc]
+socket_path = "/tmp/flowtail.sock"
+queue_capacity = 65536
+heartbeat_interval_secs = 5

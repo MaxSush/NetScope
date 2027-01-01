@@ -1,0 +1,16 @@
+[package]
+name = "flowtail-tui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+flowtail-core = { path = "../flowtail-core" }
+clap.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread"] }
+ratatui.workspace = true
+crossterm.workspace = true
+futures.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+tracing-appender.workspace = true

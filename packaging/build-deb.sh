@@ -4,11 +4,11 @@ umask 022
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-DAEMON_DIR="$REPO_ROOT/netscope-daemon"
-CLIENT_DIR="$REPO_ROOT/netscope-client"
+DAEMON_DIR="$REPO_ROOT/flowtail-daemon"
+CLIENT_DIR="$REPO_ROOT/flowtail-client"
 
 OUT_DIR="$REPO_ROOT/dist"
-MAINTAINER="NetScope Maintainers <psushant880@gmail.com>"
+MAINTAINER="FlowTail Maintainers <psushant880@gmail.com>"
 VERBOSE=0
 
 # Enable subtle ANSI styling only on interactive terminals when NO_COLOR is unset.
@@ -67,7 +67,7 @@ usage() {
     cat <<EOF
 Usage: $(basename "$0") [OPTIONS]
 
-Perform a clean Release build and package NetScope as a validated .deb archive.
+Perform a clean Release build and package FlowTail as a validated .deb archive.
 
 Options:
   --output-dir <dir>    Output directory for .deb artifact (default: ${OUT_DIR})
@@ -99,7 +99,7 @@ while [ "$#" -gt 0 ]; do
     esac
 done
 
-VERSION="$(sed -nE 's/.*project[[:space:]]*\("NetScope"[[:space:]]+VERSION[[:space:]]+([^)[:space:]]+).*/\1/p' "$DAEMON_DIR/CMakeLists.txt" | head -n 1)"
+VERSION="$(sed -nE 's/.*project[[:space:]]*\("FlowTail"[[:space:]]+VERSION[[:space:]]+([^)[:space:]]+).*/\1/p' "$DAEMON_DIR/CMakeLists.txt" | head -n 1)"
 CARGO_VERSION="$(sed -nE '/^\[workspace\.package\]/,/^\[/ s/^[[:space:]]*version[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' "$CLIENT_DIR/Cargo.toml" | head -n 1)"
 
 [ -n "$VERSION" ] || { log_error "Could not determine project VERSION from $DAEMON_DIR/CMakeLists.txt"; exit 1; }
@@ -124,40 +124,40 @@ WORK_DIR="$(mktemp -d)"
 trap 'rm -rf "$WORK_DIR"' EXIT
 
 LOG_DIR="$WORK_DIR/logs"
-STAGE="$WORK_DIR/debian/netscope"
+STAGE="$WORK_DIR/debian/flowtail"
 mkdir -p "$LOG_DIR" "$STAGE" "$OUT_DIR"
 OUT_DIR_ABS="$(cd "$OUT_DIR" && pwd)"
 
 DAEMON_BUILD="$DAEMON_DIR/out/build/linux-release"
-TUI_BIN="$CLIENT_DIR/target/release/netscope-tui"
+TUI_BIN="$CLIENT_DIR/target/release/flowtail-tui"
 
-printf '%sNetScope Package Builder%s\n' "${C_BOLD}" "${C_RESET}"
+printf '%sFlowTail Package Builder%s\n' "${C_BOLD}" "${C_RESET}"
 printf '========================\n'
 
-# ── [1/6] Building netscoped ────────────────────────────────────────────────
+# ── [1/6] Building flowtaild ────────────────────────────────────────────────
 printf '\n'
-log_info "[1/6] Building netscoped"
+log_info "[1/6] Building flowtaild"
 run_step "$LOG_DIR/cmake-configure.log" cmake -S "$DAEMON_DIR" --preset linux-release
-run_step "$LOG_DIR/cmake-build.log" cmake --build "$DAEMON_BUILD" --target NetScope --clean-first -j"$(nproc)"
-[ -x "$DAEMON_BUILD/app/netscope/netscoped" ] || { log_error "netscoped binary missing at $DAEMON_BUILD/app/netscope/netscoped"; exit 1; }
+run_step "$LOG_DIR/cmake-build.log" cmake --build "$DAEMON_BUILD" --target FlowTail --clean-first -j"$(nproc)"
+[ -x "$DAEMON_BUILD/app/flowtail/flowtaild" ] || { log_error "flowtaild binary missing at $DAEMON_BUILD/app/flowtail/flowtaild"; exit 1; }
 log_field "Build Mode" "Clean Release"
 log_field "Version" "$VERSION"
 log_field "Architecture" "$ARCH"
-log_ok "netscoped and eBPF objects built"
+log_ok "flowtaild and eBPF objects built"
 
-# ── [2/6] Building netscope-tui ─────────────────────────────────────────────
+# ── [2/6] Building flowtail-tui ─────────────────────────────────────────────
 printf '\n'
-log_info "[2/6] Building netscope-tui"
+log_info "[2/6] Building flowtail-tui"
 build_tui() {
     export PATH="$HOME/.cargo/bin:$PATH"
     cd "$CLIENT_DIR"
-    cargo clean --release -p netscope-tui
-    cargo build --release -p netscope-tui
+    cargo clean --release -p flowtail-tui
+    cargo build --release -p flowtail-tui
 }
 run_step "$LOG_DIR/cargo-build.log" build_tui
-[ -x "$TUI_BIN" ] || { log_error "netscope-tui binary missing at $TUI_BIN"; exit 1; }
+[ -x "$TUI_BIN" ] || { log_error "flowtail-tui binary missing at $TUI_BIN"; exit 1; }
 log_field "Profile" "Clean Release"
-log_ok "netscope-tui built"
+log_ok "flowtail-tui built"
 
 # ── [3/6] Staging package filesystem ────────────────────────────────────────
 printf '\n'
@@ -172,35 +172,35 @@ if find "$STAGE" \( -path '*/include/*' -o -name '*gtest*' -o -name '*gmock*' \)
 fi
 
 install -d -m 0755 "$STAGE/usr/bin"
-install -m 0755 "$TUI_BIN" "$STAGE/usr/bin/netscope-tui"
+install -m 0755 "$TUI_BIN" "$STAGE/usr/bin/flowtail-tui"
 
 if command -v strip >/dev/null 2>&1; then
-    strip --strip-unneeded "$STAGE/usr/bin/netscoped" "$STAGE/usr/bin/netscope-tui"
+    strip --strip-unneeded "$STAGE/usr/bin/flowtaild" "$STAGE/usr/bin/flowtail-tui"
 fi
 
-install -d -m 0755 "$STAGE/etc/netscope"
-install -m 0644 "$DAEMON_DIR/scripts/netscope-config.toml" "$STAGE/etc/netscope/netscope-config.toml"
-sed -i 's/\r$//' "$STAGE/etc/netscope/netscope-config.toml" "$STAGE/usr/lib/systemd/system/netscoped.service"
+install -d -m 0755 "$STAGE/etc/flowtail"
+install -m 0644 "$DAEMON_DIR/scripts/flowtail-config.toml" "$STAGE/etc/flowtail/flowtail-config.toml"
+sed -i 's/\r$//' "$STAGE/etc/flowtail/flowtail-config.toml" "$STAGE/usr/lib/systemd/system/flowtaild.service"
 
 # Normalize all staged directory permissions to standard 0755.
 find "$STAGE" -type d -exec chmod 0755 {} +
-log_field "Staging Layout" "/usr/bin, /usr/lib/netscope, /usr/lib/systemd/system, /etc/netscope"
+log_field "Staging Layout" "/usr/bin, /usr/lib/flowtail, /usr/lib/systemd/system, /etc/flowtail"
 log_ok "Runtime binaries, eBPF objects, systemd unit, and config staged"
 
 # ── [4/6] Resolving shared library dependencies ─────────────────────────────
 printf '\n'
 log_info "[4/6] Resolving shared library dependencies"
 cat > "$WORK_DIR/debian/control" <<'EOF'
-Source: netscope
+Source: flowtail
 
-Package: netscope
+Package: flowtail
 Architecture: any
 EOF
 
 SHLIBS_ERR="$LOG_DIR/shlibdeps.err"
 SHLIBS_RAW="$(
     cd "$WORK_DIR"
-    dpkg-shlibdeps -O debian/netscope/usr/bin/netscoped debian/netscope/usr/bin/netscope-tui 2>"$SHLIBS_ERR"
+    dpkg-shlibdeps -O debian/flowtail/usr/bin/flowtaild debian/flowtail/usr/bin/flowtail-tui 2>"$SHLIBS_ERR"
 )" || {
     cat "$SHLIBS_ERR" >&2
     log_error "dpkg-shlibdeps failed"
@@ -231,7 +231,7 @@ install -m 0755 "$SCRIPT_DIR/debian/postrm" "$STAGE/DEBIAN/postrm"
 sed -i 's/\r$//' "$STAGE/DEBIAN/conffiles" "$STAGE/DEBIAN/postinst" "$STAGE/DEBIAN/prerm" "$STAGE/DEBIAN/postrm"
 
 cat > "$STAGE/DEBIAN/control" <<EOF
-Package: netscope
+Package: flowtail
 Version: ${VERSION}
 Section: net
 Priority: optional
@@ -240,16 +240,16 @@ Maintainer: ${MAINTAINER}
 Installed-Size: ${INSTALLED_KB}
 Depends: ${SHLIBS_DEPS}, systemd, passwd
 Description: eBPF-based Linux network monitoring daemon and terminal UI
- NetScope monitors kernel-level TCP and UDP network activity by process
+ FlowTail monitors kernel-level TCP and UDP network activity by process
  using eBPF, providing per-process attribution, hostname visibility,
  per-user telemetry isolation, and persistent bandwidth history through
  a terminal interface.
 EOF
 chmod 0644 "$STAGE/DEBIAN/control"
 
-OUT_DEB="$OUT_DIR_ABS/netscope_${VERSION}_${ARCH}.deb"
+OUT_DEB="$OUT_DIR_ABS/flowtail_${VERSION}_${ARCH}.deb"
 run_step "$LOG_DIR/dpkg-deb.log" dpkg-deb --root-owner-group --build "$STAGE" "$OUT_DEB"
-log_field "Package" "netscope (${VERSION}, ${ARCH})"
+log_field "Package" "flowtail (${VERSION}, ${ARCH})"
 log_field "Installed Size" "${INSTALLED_KB} KiB"
 log_ok "Created $OUT_DEB"
 
@@ -263,13 +263,13 @@ PKG_INFO="$(dpkg-deb -I "$OUT_DEB")"
 PKG_CONFFILES="$(dpkg-deb --info "$OUT_DEB" conffiles)"
 
 for required in \
-    "./etc/netscope/netscope-config.toml" \
-    "./usr/bin/netscoped" \
-    "./usr/bin/netscope-tui" \
-    "./usr/lib/netscope/packet_monitor.bpf.o" \
-    "./usr/lib/netscope/hostname_capture.bpf.o" \
-    "./usr/lib/systemd/system/netscoped.service" \
-    "./usr/share/netscope/netscope-config.toml.default"; do
+    "./etc/flowtail/flowtail-config.toml" \
+    "./usr/bin/flowtaild" \
+    "./usr/bin/flowtail-tui" \
+    "./usr/lib/flowtail/packet_monitor.bpf.o" \
+    "./usr/lib/flowtail/hostname_capture.bpf.o" \
+    "./usr/lib/systemd/system/flowtaild.service" \
+    "./usr/share/flowtail/flowtail-config.toml.default"; do
     if ! printf '%s\n' "$PKG_CONTENTS" | grep -qF " ${required}"; then
         log_error "Missing required file in .deb: $required"
         exit 1
@@ -286,8 +286,8 @@ if printf '%s\n' "$PKG_CONTENTS" | awk '$1 ~ /^d/ && $1 != "drwxr-xr-x" { print;
     exit 1
 fi
 
-if ! printf '%s\n' "$PKG_CONFFILES" | grep -qx '/etc/netscope/netscope-config.toml'; then
-    log_error "conffiles missing /etc/netscope/netscope-config.toml"
+if ! printf '%s\n' "$PKG_CONFFILES" | grep -qx '/etc/flowtail/flowtail-config.toml'; then
+    log_error "conffiles missing /etc/flowtail/flowtail-config.toml"
     exit 1
 fi
 
@@ -299,7 +299,7 @@ fi
 log_field "Metadata" "VALID"
 log_field "Contents" "VALID (7 runtime artifacts, 0 test files)"
 log_field "Permissions" "VALID (all directories 0755)"
-log_field "Conffiles" "VALID (/etc/netscope/netscope-config.toml)"
+log_field "Conffiles" "VALID (/etc/flowtail/flowtail-config.toml)"
 
 if command -v lintian >/dev/null 2>&1; then
     if ! lintian "$OUT_DEB" >"$LOG_DIR/lintian.log" 2>&1; then

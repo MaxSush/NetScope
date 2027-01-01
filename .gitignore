@@ -22,10 +22,10 @@ CMakeUserPresets.json
 /build/
 /out/
 /.idea/
-/netscope-client/.idea/
-/netscope-daemon/out/
-/netscope-client/netscope-core/target/
-/netscope-client/target/
-/netscope-daemon/.vs/
+/flowtail-client/.idea/
+/flowtail-daemon/out/
+/flowtail-client/flowtail-core/target/
+/flowtail-client/target/
+/flowtail-daemon/.vs/
 /dist/
 /docs/plans/

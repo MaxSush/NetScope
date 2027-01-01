@@ -16,16 +16,16 @@ log_error() {
 case "${1:-}" in
     remove|deconfigure)
         if [ -d /run/systemd/system ]; then
-            log_info "Stopping netscoped.service..."
+            log_info "Stopping flowtaild.service..."
             if command -v deb-systemd-invoke >/dev/null 2>&1; then
-                deb-systemd-invoke stop 'netscoped.service' >/dev/null || true
+                deb-systemd-invoke stop 'flowtaild.service' >/dev/null || true
             else
-                systemctl stop netscoped.service >/dev/null 2>&1 || true
+                systemctl stop flowtaild.service >/dev/null 2>&1 || true
             fi
-            if ! systemctl is-active --quiet 'netscoped.service' 2>/dev/null; then
+            if ! systemctl is-active --quiet 'flowtaild.service' 2>/dev/null; then
                 log_ok "Service stopped"
             else
-                log_ok "Service stop skipped or deferred (netscoped.service still active)"
+                log_ok "Service stop skipped or deferred (flowtaild.service still active)"
             fi
         fi
         ;;

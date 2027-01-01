@@ -20,35 +20,35 @@ log_error() {
 case "${1:-}" in
     remove)
         if command -v deb-systemd-helper >/dev/null 2>&1; then
-            deb-systemd-helper disable 'netscoped.service' >/dev/null || true
+            deb-systemd-helper disable 'flowtaild.service' >/dev/null || true
         fi
         if [ -d /run/systemd/system ]; then
             systemctl --system daemon-reload >/dev/null || true
         fi
-        log_ok "NetScope binaries removed (config and database preserved)"
+        log_ok "FlowTail binaries removed (config and database preserved)"
         ;;
     purge)
-        log_info "Purging NetScope configuration, state, and service account..."
+        log_info "Purging FlowTail configuration, state, and service account..."
         if command -v deb-systemd-helper >/dev/null 2>&1; then
-            deb-systemd-helper purge 'netscoped.service' >/dev/null || true
+            deb-systemd-helper purge 'flowtaild.service' >/dev/null || true
         fi
         if [ -d /run/systemd/system ]; then
             systemctl --system daemon-reload >/dev/null || true
         fi
 
-        rm -rf /var/lib/netscope /var/log/netscope /run/netscope /etc/netscope
+        rm -rf /var/lib/flowtail /var/log/flowtail /run/flowtail /etc/flowtail
 
-        if getent passwd netscope >/dev/null 2>&1; then
-            if pgrep -u netscope >/dev/null 2>&1; then
-                log_warn "Processes under 'netscope' are still running; skipping user/group removal"
+        if getent passwd flowtail >/dev/null 2>&1; then
+            if pgrep -u flowtail >/dev/null 2>&1; then
+                log_warn "Processes under 'flowtail' are still running; skipping user/group removal"
             else
-                userdel netscope >/dev/null 2>&1 || true
-                if getent group netscope >/dev/null 2>&1; then
-                    groupdel netscope >/dev/null 2>&1 || true
+                userdel flowtail >/dev/null 2>&1 || true
+                if getent group flowtail >/dev/null 2>&1; then
+                    groupdel flowtail >/dev/null 2>&1 || true
                 fi
             fi
-        elif getent group netscope >/dev/null 2>&1; then
-            groupdel netscope >/dev/null 2>&1 || true
+        elif getent group flowtail >/dev/null 2>&1; then
+            groupdel flowtail >/dev/null 2>&1 || true
         fi
         log_ok "Purge completed"
         ;;
