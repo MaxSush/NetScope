@@ -31,6 +31,15 @@ pub fn selected_row_style() -> Style {
         .bg(Color::Gray)
         .fg(Color::Black)
         .add_modifier(Modifier::BOLD)
+        .remove_modifier(Modifier::DIM)
+}
+
+/// Style for exited process rows and closed states; dims the terminal foreground so
+/// inactive items stay distinguishable yet legible on both light and dark themes.
+pub fn exited_process_style() -> Style {
+    Style::default()
+        .fg(Color::Reset)
+        .add_modifier(Modifier::DIM)
 }
 
 /// Style for unselected tab titles and tab dividers; `Color::Reset` adapts to light and dark themes.
@@ -105,6 +114,6 @@ pub fn flow_state_style(state: FlowState) -> Style {
     match state {
         FlowState::Active => Style::default().fg(Color::Green),
         FlowState::Idle => Style::default().fg(Color::Yellow),
-        FlowState::Closed => Style::default().fg(Color::DarkGray),
+        FlowState::Closed => exited_process_style(),
     }
 }

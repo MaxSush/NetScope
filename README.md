@@ -10,7 +10,7 @@
 [![Daemon](https://img.shields.io/badge/Daemon-C%2B%2B17-00599C?logo=cplusplus&logoColor=white)](#build-from-source)
 [![Client](https://img.shields.io/badge/Client-Rust%20%7C%20ratatui-DEA584?logo=rust&logoColor=black)](#build-from-source)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Release Target](https://img.shields.io/badge/Next%20Release-v0.1.0%20%E2%86%92%20v1.0.0-blue)](#implemented-capabilities--roadmap)
+[![Release](https://img.shields.io/badge/Release-v0.1.0-blue)](https://github.com/MaxSush/NetScope/releases/tag/v0.1.0)
 
 [Overview](#overview) ·
 [Key Capabilities](#key-capabilities) ·
@@ -19,7 +19,12 @@
 [Quick Start](#quick-start) ·
 [Build from Source](#build-from-source) ·
 [Benchmarks](#benchmarks--soak-verification) ·
-[Roadmap](#implemented-capabilities--roadmap)
+[Roadmap](#implemented-capabilities--roadmap) ·
+[Demo Gallery](#demo-gallery)
+
+<br/>
+
+![NetScope Live Monitor Demo](docs/gif/netscope_live_monitor.gif)
 
 </div>
 
@@ -216,9 +221,9 @@ NetScope is built around least-privilege telemetry collection and strict multi-u
 
 ## Quick Start
 
-> **Platform Compatibility:** Currently verified on **Ubuntu 24.04 LTS (`x86_64`)** on a Linux kernel with BTF
-> (`/sys/kernel/btf/vmlinux`) and eBPF Ring Buffer support. Support for major Debian-based Linux distributions is planned
-> ahead of the **`v0.1.0`** GitHub Release, followed by full Daemon + TUI stability hardening for **`v1.0.0`**.
+> **Platform Compatibility:** **`v0.1.0`** is verified and released for **Ubuntu 24.04 LTS (`x86_64`)** on a Linux kernel with BTF
+> (`/sys/kernel/btf/vmlinux`) and eBPF Ring Buffer support. Broadening `.deb` compatibility across major Debian-based Linux
+> distributions and completing extended stability validation are targeted for **`v1.0.0`** (Daemon + TUI).
 
 ### 1. Download & Install the `.deb` Release
 
@@ -395,12 +400,11 @@ high-churn UDP flows, and competing fast vs. deliberately stalled Unix socket cl
 
 ## Implemented Capabilities & Roadmap
 
-| Milestone                            | Scope & Deliverables                                                                                                                                                                  | Status                     |
-|--------------------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|----------------------------|
-| **Core Daemon & TUI (Ubuntu 24.04)** | eBPF capture (`netscoped`), SQLite v5 WAL + rollups, `SO_PEERCRED` binary IPC v4, `netscope-core`, 4-tab `netscope-tui`, `systemd` unit, `.deb` packaging, and load/soak verification | ✅ Verified (Ubuntu 24.04) |
-| **`v0.1.0` Pre-Release**             | Expand packaging and compatibility testing across major Debian-based Linux distributions and publish `v0.1.0` `.deb` release artifacts                                                | 🔄 Next                    |
-| **`v1.0.0` Stable Release**          | Extended stability validation and hardening across **Daemon + TUI** (`netscoped` + `netscope-tui`) for production-ready `v1.0.0`                                                      | ⏳ Planned                 |
-| **`netscope-desktop`**               | Native Linux desktop UI (**React + TypeScript + Tauri 2**) reusing `netscope-core`                                                                                                    | ⏳ Future                  |
+| Milestone                           | Scope & Deliverables                                                                                                                                                                        | Status               |
+|-------------------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|----------------------|
+| **`v0.1.0` Release (Ubuntu 24.04)** | eBPF capture (`netscoped`), SQLite v5 WAL + rollups, `SO_PEERCRED` binary IPC v4, `netscope-core`, 4-tab `netscope-tui`, `systemd` unit, `.deb` packaging, load/soak verification & release | ✅ Complete          |
+| **`v1.0.0` Stable Release**         | Multi-distro Debian `.deb` compatibility testing, edge-case hardening, and extended stability validation across **Daemon + TUI** (`netscoped` + `netscope-tui`)                              | 🔄 Next              |
+| **`netscope-desktop`**              | Native Linux desktop UI (**React + TypeScript + Tauri 2**) reusing `netscope-core`                                                                                                          | ⏳ Future            |
 
 ---
 
@@ -409,7 +413,7 @@ high-churn UDP flows, and competing fast vs. deliberately stalled Unix socket cl
 ```text
 NetScope/
 ├── LICENSE                        # MIT License
-├── docs/                          # Architecture CODEMAP.md & STATE.md
+├── docs/                          # CODEMAP.md, STATE.md, architecture.svg & demo GIFs
 ├── packaging/                     # Debian .deb builder & maintainer scripts
 ├── netscope-daemon/               # C++17 / eBPF headless daemon
 │   ├── app/netscope/              # netscoped CLI entry point & signal/event loop
@@ -431,6 +435,35 @@ NetScope/
     ├── netscope-core/             # Reusable library (discovery, IPC v4, SQLite v5, tree, rates)
     └── netscope-tui/              # 4-tab ratatui terminal UI binary
 ```
+
+---
+
+## Demo Gallery
+
+### `.deb` Package Install & `systemd` Service
+One-step installation via `apt` setting up the unprivileged `netscope:netscope` service (`netscoped.service`), eBPF objects, and default config.
+
+![NetScope Install and Service Demo](docs/gif/netscope_install_service.gif)
+
+### Per-User Isolation (`SO_PEERCRED`)
+Non-root sessions (`netscope-tui`) automatically scope processes, live flows, and history strictly to the caller's UID (`[User (<name>/<uid>)]`), while `sudo netscope-tui` unlocks whole-system telemetry (`[System (root/admin)]`).
+
+![NetScope Per-User Isolation Demo](docs/gif/netscope_per_user_isolation.gif)
+
+### Global Flows & Per-Interface Monitoring (`[2] Flows` & `[3] Interfaces`)
+Live search (`/`), multi-column sorting (`s`/`S`), resolved DNS/TLS SNI hostnames across all visible flows, and per-interface TX/RX throughput breakdown.
+
+![NetScope Flows and Interfaces Demo](docs/gif/netscope_flows_interfaces.gif)
+
+### Persistent History & Bandwidth Rollups (`[4] History`)
+Closed flows plus hourly and daily process/interface rollups retrieved from SQLite WAL (`HISTORY_REQ` over IPC when live, or directly via `--offline`).
+
+![NetScope History and Rollups Demo](docs/gif/netscope_history_rollups.gif)
+
+### CLI Options & Offline Database Summary (`--dump-db`)
+Inspect CLI flags and print a persisted SQLite v5 snapshot + rollup summary directly from the terminal.
+
+![NetScope CLI Options and Dump DB Demo](docs/gif/netscope_options_dump_db.gif)
 
 ---
 

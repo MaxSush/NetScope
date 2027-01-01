@@ -2,7 +2,7 @@ use netscope_core::format::{format_bytes, format_rate, truncate_ellipsis};
 use netscope_core::state::ProcessTreeRow;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Rect};
-use ratatui::style::{Color, Style};
+use ratatui::style::Style;
 use ratatui::widgets::{Block, Borders, Cell, Row, Table};
 
 use crate::app::{App, FocusedPane};
@@ -68,26 +68,27 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     frame.render_stateful_widget(table, area, &mut app.process_table_state);
 }
 
-fn build_row(
+fn tree_prefix(
     row: &ProcessTreeRow,
     expanded: &std::collections::HashSet<netscope_core::model::ProcessKey>,
-) -> Row<'static> {
-    let summary = &row.summary;
-    let (stats, rates) = (&summary.subtree_stats, &summary.subtree_rates);
-
+) -> String {
     let indent = if row.depth > 0 {
         let branch = if row.is_last_sibling {
-            "└─ "
+            "└─"
         } else {
-            "├─ "
+            "├─"
         };
-        format!("{}{branch}", "  ".repeat(row.depth.saturating_sub(1)))
+        let trailing_space = if row.has_children { "" } else { " " };
+        format!(
+            "{}{branch}{trailing_space}",
+            "  ".repeat(row.depth.saturating_sub(1))
+        )
     } else {
         String::new()
     };
 
     let marker = if row.has_children {
-        if expanded.contains(&summary.info.key) {
+        if expanded.contains(&row.summary.info.key) {
             "▼ "
         } else {
             "▶ "
@@ -95,7 +96,17 @@ fn build_row(
     } else {
         ""
     };
-    let prefix = format!("{indent}{marker}");
+
+    format!("{indent}{marker}")
+}
+
+fn build_row(
+    row: &ProcessTreeRow,
+    expanded: &std::collections::HashSet<netscope_core::model::ProcessKey>,
+) -> Row<'static> {
+    let summary = &row.summary;
+    let (stats, rates) = (&summary.subtree_stats, &summary.subtree_rates);
+    let prefix = tree_prefix(row, expanded);
 
     let exit_suffix = if summary.info.is_running() { "" } else { "*" };
     let proc_label = truncate_ellipsis(
@@ -109,7 +120,7 @@ fn build_row(
     let row_style = if summary.info.is_running() {
         Style::default()
     } else {
-        Style::default().fg(Color::DarkGray)
+        theme::exited_process_style()
     };
 
     Row::new(vec![

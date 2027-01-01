@@ -314,4 +314,257 @@ mod tests {
                 .contains(Modifier::BOLD)
         );
     }
+
+    #[test]
+    fn exited_processes_and_closed_flows_use_theme_adaptive_dim_style() {
+        use std::net::{IpAddr, Ipv4Addr};
+
+        use netscope_core::ipc::{
+            FlowChangeType, FlowDeltaFrame, ProcessChangeType, ProcessEventFrame,
+        };
+        use netscope_core::model::{
+            CloseReason, Endpoint, FlowState, ProcessKey, Protocol, TrafficCounters,
+        };
+        use netscope_core::state::StreamEvent;
+
+        let mut app = App::new();
+        let running = ProcessKey::new(101, 1000);
+        let exited = ProcessKey::new(202, 2000);
+
+        app.apply_stream_event(StreamEvent::ProcessEvent(ProcessEventFrame {
+            seq: 1,
+            change_type: ProcessChangeType::Created,
+            key: running,
+            end_time: None,
+            parent: None,
+            uid: Some(1000),
+            name: String::from("alive-proc"),
+            exe_path: String::from("/usr/bin/alive-proc"),
+        }));
+        app.apply_stream_event(StreamEvent::FlowDelta(FlowDeltaFrame {
+            seq: 2,
+            change_type: FlowChangeType::Created,
+            flow_id: 1,
+            pid: running.pid,
+            process_start_time: running.start_time,
+            uid: Some(1000),
+            source: Endpoint::new(IpAddr::V4(Ipv4Addr::new(10, 0, 2, 15)), 40001),
+            destination: Endpoint::new(IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)), 443),
+            protocol: Protocol::Tcp,
+            stats: TrafficCounters {
+                upload_bytes: 500,
+                download_bytes: 2000,
+                upload_packets: 2,
+                download_packets: 3,
+            },
+            first_seen_ms: 100,
+            last_seen_ms: 200,
+            state: FlowState::Active,
+            close_reason: CloseReason::NotClosed,
+            hostname: String::new(),
+            ifindex: 2,
+        }));
+
+        app.apply_stream_event(StreamEvent::ProcessEvent(ProcessEventFrame {
+            seq: 3,
+            change_type: ProcessChangeType::Created,
+            key: exited,
+            end_time: Some(500),
+            parent: None,
+            uid: Some(1000),
+            name: String::from("done-proc"),
+            exe_path: String::from("/usr/bin/done-proc"),
+        }));
+        app.apply_stream_event(StreamEvent::FlowDelta(FlowDeltaFrame {
+            seq: 4,
+            change_type: FlowChangeType::Created,
+            flow_id: 2,
+            pid: exited.pid,
+            process_start_time: exited.start_time,
+            uid: Some(1000),
+            source: Endpoint::new(IpAddr::V4(Ipv4Addr::new(10, 0, 2, 15)), 40002),
+            destination: Endpoint::new(IpAddr::V4(Ipv4Addr::new(9, 9, 9, 9)), 443),
+            protocol: Protocol::Tcp,
+            stats: TrafficCounters {
+                upload_bytes: 200,
+                download_bytes: 300,
+                upload_packets: 1,
+                download_packets: 1,
+            },
+            first_seen_ms: 100,
+            last_seen_ms: 200,
+            state: FlowState::Idle,
+            close_reason: CloseReason::NotClosed,
+            hostname: String::new(),
+            ifindex: 2,
+        }));
+        app.apply_stream_event(StreamEvent::FlowDelta(FlowDeltaFrame {
+            seq: 5,
+            change_type: FlowChangeType::Created,
+            flow_id: 3,
+            pid: exited.pid,
+            process_start_time: exited.start_time,
+            uid: Some(1000),
+            source: Endpoint::new(IpAddr::V4(Ipv4Addr::new(10, 0, 2, 15)), 40003),
+            destination: Endpoint::new(IpAddr::V4(Ipv4Addr::new(8, 8, 8, 8)), 443),
+            protocol: Protocol::Tcp,
+            stats: TrafficCounters {
+                upload_bytes: 100,
+                download_bytes: 200,
+                upload_packets: 1,
+                download_packets: 1,
+            },
+            first_seen_ms: 100,
+            last_seen_ms: 200,
+            state: FlowState::Closed,
+            close_reason: CloseReason::TcpFin,
+            hostname: String::new(),
+            ifindex: 2,
+        }));
+
+        // Select the running process (`alive-proc`) first so `done-proc*` renders unselected.
+        let rows = app.visible_process_rows();
+        let running_idx = rows
+            .iter()
+            .position(|r| r.summary.info.key == running)
+            .unwrap();
+        let exited_idx = rows
+            .iter()
+            .position(|r| r.summary.info.key == exited)
+            .unwrap();
+        app.selected_process = Some(running);
+        app.process_table_state.select(Some(running_idx));
+
+        let width = 140;
+        let height = 28;
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal.draw(|frame| render(frame, &mut app)).unwrap();
+
+        let buf = terminal.backend().buffer();
+        let (done_x, done_y) = find_text_pos(buf, "done-proc*");
+        assert_eq!(buf[(done_x, done_y)].fg, Color::Reset);
+        assert!(buf[(done_x, done_y)].modifier.contains(Modifier::DIM));
+
+        let (alive_x, alive_y) = find_text_pos(buf, "alive-proc");
+        assert_eq!(buf[(alive_x, alive_y)].fg, Color::Black);
+        assert_eq!(buf[(alive_x, alive_y)].bg, Color::Gray);
+        assert!(!buf[(alive_x, alive_y)].modifier.contains(Modifier::DIM));
+
+        // Now select the exited process: row 0 in Flows (`IDLE`, 500 B) is highlighted,
+        // while row 1 (`CLOSED`, 300 B) renders unselected with `Color::Reset` + `DIM`.
+        app.selected_process = Some(exited);
+        app.process_table_state.select(Some(exited_idx));
+        app.flow_table_state.select(Some(0));
+        terminal.draw(|frame| render(frame, &mut app)).unwrap();
+
+        let buf = terminal.backend().buffer();
+        let (done_sel_x, done_sel_y) = find_text_pos(buf, "done-proc*");
+        assert_eq!(buf[(done_sel_x, done_sel_y)].fg, Color::Black);
+        assert_eq!(buf[(done_sel_x, done_sel_y)].bg, Color::Gray);
+        assert!(
+            !buf[(done_sel_x, done_sel_y)]
+                .modifier
+                .contains(Modifier::DIM)
+        );
+
+        let (closed_x, closed_y) = find_text_pos(buf, "CLOSED");
+        assert_eq!(buf[(closed_x, closed_y)].fg, Color::Reset);
+        assert!(buf[(closed_x, closed_y)].modifier.contains(Modifier::DIM));
+
+        // Selecting the `CLOSED` flow row clears `DIM` cleanly as well.
+        app.flow_table_state.select(Some(1));
+        terminal.draw(|frame| render(frame, &mut app)).unwrap();
+
+        let buf = terminal.backend().buffer();
+        let (closed_sel_x, closed_sel_y) = find_text_pos(buf, "CLOSED");
+        assert_eq!(buf[(closed_sel_x, closed_sel_y)].fg, Color::Black);
+        assert_eq!(buf[(closed_sel_x, closed_sel_y)].bg, Color::Gray);
+        assert!(
+            !buf[(closed_sel_x, closed_sel_y)]
+                .modifier
+                .contains(Modifier::DIM)
+        );
+    }
+
+    #[test]
+    fn expandable_child_branches_join_disclosure_arrow_without_gap() {
+        use std::net::{IpAddr, Ipv4Addr};
+
+        use netscope_core::ipc::{
+            FlowChangeType, FlowDeltaFrame, ProcessChangeType, ProcessEventFrame,
+        };
+        use netscope_core::model::{
+            CloseReason, Endpoint, FlowState, ProcessKey, Protocol, TrafficCounters,
+        };
+        use netscope_core::state::StreamEvent;
+
+        let mut app = App::new();
+        let root = ProcessKey::new(1338, 1000);
+        let expanded_child = ProcessKey::new(4533, 2000);
+        let grandchild = ProcessKey::new(4578, 3000);
+        let collapsed_child = ProcessKey::new(4705, 4000);
+        let collapsed_leaf = ProcessKey::new(4753, 5000);
+
+        let mut seq = 1u64;
+        for (key, parent, bytes) in [
+            (root, None, 100u64),
+            (expanded_child, Some(root), 300u64),
+            (grandchild, Some(expanded_child), 200u64),
+            (collapsed_child, Some(root), 250u64),
+            (collapsed_leaf, Some(collapsed_child), 150u64),
+        ] {
+            app.apply_stream_event(StreamEvent::ProcessEvent(ProcessEventFrame {
+                seq,
+                change_type: ProcessChangeType::Created,
+                key,
+                end_time: None,
+                parent,
+                uid: Some(0),
+                name: String::from("sshd"),
+                exe_path: String::from("/usr/sbin/sshd"),
+            }));
+            seq += 1;
+            app.apply_stream_event(StreamEvent::FlowDelta(FlowDeltaFrame {
+                seq,
+                change_type: FlowChangeType::Created,
+                flow_id: seq,
+                pid: key.pid,
+                process_start_time: key.start_time,
+                uid: Some(0),
+                source: Endpoint::new(IpAddr::V4(Ipv4Addr::new(10, 0, 2, 15)), 22),
+                destination: Endpoint::new(
+                    IpAddr::V4(Ipv4Addr::new(10, 0, 2, 2)),
+                    50000 + seq as u16,
+                ),
+                protocol: Protocol::Tcp,
+                stats: TrafficCounters {
+                    upload_bytes: bytes,
+                    download_bytes: bytes,
+                    upload_packets: 1,
+                    download_packets: 1,
+                },
+                first_seen_ms: 100,
+                last_seen_ms: 200,
+                state: FlowState::Active,
+                close_reason: CloseReason::NotClosed,
+                hostname: String::new(),
+                ifindex: 2,
+            }));
+            seq += 1;
+        }
+
+        // Collapse `collapsed_child` so we verify both `├─▼ sshd` and `└─▶ sshd` prefixes.
+        app.expanded.remove(&collapsed_child);
+
+        let width = 140;
+        let height = 28;
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal.draw(|frame| render(frame, &mut app)).unwrap();
+
+        let buf = terminal.backend().buffer();
+        let _ = find_text_pos(buf, "▼ sshd");
+        let _ = find_text_pos(buf, "├─▼ sshd");
+        let _ = find_text_pos(buf, "  └─ sshd");
+        let _ = find_text_pos(buf, "└─▶ sshd");
+    }
 }

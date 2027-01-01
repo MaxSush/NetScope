@@ -14,10 +14,11 @@
   preset, strict CLI/config validation, IPv6-UDP & `InterfaceResolver` TTL hardening, `netscope:netscope` `systemd`
   unit, validated `.deb` package + `conffiles`, daemon/TUI test suites, and `5.10 Gbps` zero-drop / `9.79 Gbps` 120s
   soak benchmarks).
-- **`v0.1.0` Pre-Release:** 🔄 Next — expand packaging and compatibility testing across major Debian-based Linux
-  distributions and publish `v0.1.0` `.deb` release artifacts.
-- **`v1.0.0` Stable Release:** ⏳ Planned — complete full stability validation and ship Daemon + TUI (`netscoped` +
-  `netscope-tui`) as `v1.0.0`.
+- **`v0.1.0` Release (Ubuntu 24.04 LTS):** ✅ Complete — shipped Ubuntu 24.04 LTS (`amd64`) `.deb` release
+  (`netscoped` + `netscope-tui` + `systemd` unit + documentation & demo gallery).
+- **`v1.0.0` Stable Release:** 🔄 Next — expand `.deb` packaging and compatibility testing across major Debian-based
+  Linux distributions, harden edge cases, and complete extended stability validation across Daemon + TUI
+  (`netscoped` + `netscope-tui`).
 - **Desktop UI (`netscope-desktop`):** ⏳ Future — Tauri 2 + React + TypeScript desktop UI consuming `netscope-core`
   (planned post-`v1.0.0`).
 
